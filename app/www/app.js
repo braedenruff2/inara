@@ -48,25 +48,51 @@
     loadProblem = !r.ok;
     C.purgeOld(state);
   }
+  /* dirty: there are changes not yet safely stored. A failed save keeps it set, says "Not saved" until a save works,
+     and tries again by itself every few seconds (and whenever she leaves the app). Resolves '' or why it failed. */
+  var dirty = false, saveFailed = false, RETRY_MS = 4000;
   function saveNow() {
     clearTimeout(saveTimer); saveTimer = null;
-    var text = JSON.stringify(state);
-    var before = loadProblem && !keptDamaged ? (keptDamaged = true, S.keepCopy('damaged')) : null;
-    saving = saving.then(function () { return before; }).then(function () { return S.save(text); }).then(function (err) {
-      if (err) toast('Couldn’t save: ' + err);
-      setSaved(!err);
+    var text = JSON.stringify(state), gen = ++saveNow.gen;
+    dirty = false;
+    saving = saving.then(function () {
+      if (!loadProblem || keptDamaged) return '';
+      // the library that couldn't be opened is copied before anything is saved over it; if that copy fails, don't save
+      return S.keepCopy('damaged').then(function (name) {
+        if (/^!ERR /.test(name)) return 'couldn’t keep a copy of the stories that didn’t open (' + name.slice(5) + ')';
+        keptDamaged = true; return '';
+      });
+    }).then(function (err) { return err || S.save(text); }).catch(function (e) { return String(e && e.message || e || 'storage error'); }).then(function (err) {
+      if (gen !== saveNow.gen) return err; // a newer save (with everything in this one) is on its way
+      if (err) {
+        dirty = true;
+        if (!saveFailed) toast('Couldn’t save: ' + err);
+        saveFailed = true;
+        if (!saveTimer) saveTimer = setTimeout(saveNow, RETRY_MS);
+      } else if (saveFailed) { saveFailed = false; if (!dirty) toast('Saved again'); }
+      setSaved();
       return err;
-    }).catch(function (e) { toast('Couldn\u2019t save: ' + (e && e.message || e)); return 'error'; });
+    });
     return saving;
   }
+  saveNow.gen = 0;
   function changed() {
     state.settings.changedAt = new Date().toISOString();
-    setSaved(false);
+    dirty = true;
+    setSaved();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveNow, 600);
   }
-  function setSaved(ok) { var el = $('#saved'); if (el) el.textContent = ok ? 'Saved' : 'Saving…'; }
-  window.InaraSaveNow = function () { if (saveTimer) return saveNow(); return saving; };
+  function savedText() { return saveFailed ? 'Not saved' : dirty || saveTimer ? 'Saving…' : 'Saved'; }
+  function savedSpan() { return '<span id="saved"' + (saveFailed ? ' class="not-saved"' : '') + '>' + savedText() + '</span>'; }
+  function setSaved() {
+    var el = $('#saved'); if (!el) return;
+    el.textContent = savedText();
+    el.classList.toggle('not-saved', saveFailed);
+  }
+  /* Saves now if anything is waiting; resolves '' when everything is stored. */
+  window.InaraSaveNow = function () { if (saveTimer || dirty) return saveNow(); return saving; };
+  window.InaraDirty = function () { return dirty || !!saveTimer; };
 
   // ---------------------------------------------------------------- backups (to Google Drive, through the iPhone's share sheet)
   /* A backup is one file with everything: her notes first, then the stories. She sends it with the share sheet to
@@ -95,9 +121,12 @@
     var file = null;
     try { file = new File([text], name, { type: 'application/json' }); } catch (e) { file = null; }
     if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
-      navigator.share({ files: [file], title: 'Inara backup' }).then(sent, function (e) {
+      if (backup.busy) return; // a second tap while the share sheet is opening
+      backup.busy = true;
+      navigator.share({ files: [file], title: 'Inara backup' }).then(function () { backup.busy = false; sent(); }, function (e) {
+        backup.busy = false;
         if (e && e.name === 'AbortError') toast('Not sent');
-        else download(text, name, 'application/json', sent);
+        else { download(text, name, 'application/json'); toast('The share sheet didn’t open, so the backup was saved as a file instead. Not marked as sent.'); }
       });
     } else download(text, name, 'application/json', sent);
   }
@@ -128,7 +157,8 @@
     ask('Restore from ' + from + '?', 'It has ' + plural(s.stories.length, 'story', 'stories') + ' (' + fmtWords(words) +
       '). What’s in the app now is replaced, but kept: you can switch back from Settings › Earlier copies.', [
       { label: 'Restore', primary: true, fn: function () {
-        S.keepCopy('before-restore').then(function () {
+        window.InaraSaveNow().then(function () { return S.keepCopy('before-restore'); }).then(function (name) {
+          if (/^!ERR /.test(name)) { toast('Nothing was replaced: a copy of what’s in the app now couldn’t be kept (' + name.slice(5) + ')'); return; }
           var keep = state.settings.syncedAt;
           state = s; state.settings.syncedAt = keep;
           loadProblem = false;
@@ -411,7 +441,7 @@
       '<textarea id="ch-body" class="ch-body" placeholder="Start writing…" aria-label="Chapter text" spellcheck="true" autocapitalize="sentences"></textarea>' +
       '<footer class="bottom">' +
       '<button type="button" class="btn small" id="prev"' + (nb.prev ? '' : ' disabled') + ' aria-label="Previous chapter">‹ Prev</button>' +
-      '<span class="grow center meta"><span id="wc">' + fmtWords(C.wordCount(c.body)) + '</span> · <span id="saved">Saved</span></span>' +
+      '<span class="grow center meta"><span id="wc">' + fmtWords(C.wordCount(c.body)) + '</span> · ' + savedSpan() + '</span>' +
       (nb.next ? '<button type="button" class="btn small" id="next" aria-label="Next chapter">Next ›</button>'
                : '<button type="button" class="btn small primary" id="next-new">+ New chapter</button>') +
       '</footer></div>';
@@ -538,7 +568,7 @@
       }).join('') + '</ul>' : '<p class="hint">No chapters yet.</p>') +
       '<div class="row-buttons"><button type="button" class="btn small" id="ch-up">Move up</button><button type="button" class="btn small" id="ch-down">Move down</button>' +
       '<button type="button" class="btn small danger" id="ch-del">Delete character</button></div>' +
-      '<p class="meta center"><span id="saved">Saved</span></p></main>';
+      '<p class="meta center">' + savedSpan() + '</p></main>';
     view.innerHTML = html;
     $all('[data-f]', view).forEach(function (el) {
       el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', function () {
@@ -566,7 +596,7 @@
       '<label class="field"><span>Plot notes and ideas</span><textarea data-f="plot" rows="8" placeholder="Outline, twists, world-building, things to remember…">' + esc(s.plot) + '</textarea></label>' +
       '<p class="meta">' + plural(s.chapters.length, 'chapter') + ' · ' + plural(s.characters.length, 'character') + ' · ' + fmtWords(C.storyWords(s)) + ' · started ' + esc(new Date(s.created).toLocaleDateString('en', { month: 'long', day: 'numeric', year: 'numeric' })) + '</p>' +
       '<div class="row-buttons"><button type="button" class="btn" id="export">Save as a text file</button><button type="button" class="btn danger" id="del-story">Delete story</button></div>' +
-      '<p class="meta center"><span id="saved">Saved</span></p></main>';
+      '<p class="meta center">' + savedSpan() + '</p></main>';
     view.innerHTML = html;
     $all('[data-f]', view).forEach(function (el) {
       el.addEventListener('input', function () {
@@ -706,8 +736,7 @@
     navigator.serviceWorker.addEventListener('controllerchange', function () {
       if (reloading || !upd.ready) return;
       reloading = true;
-      try { sessionStorage.setItem('inara.updated', '1'); } catch (e) { /* private mode */ }
-      location.reload();
+      reloadWhenSaved();
     });
     navigator.serviceWorker.register('sw.js').then(function (reg) {
       upd.on = true; upd.reg = reg;
@@ -720,10 +749,22 @@
       document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') reg.update().catch(function () {}); });
     }).catch(function () { /* opened from a file or an old browser: works, without offline/updates */ });
   }
+  /* The new version took over: reload into it, but only once everything is saved (otherwise on the next try). */
+  function reloadWhenSaved() {
+    window.InaraSaveNow().then(function (err) {
+      if (err || window.InaraDirty()) { upd.reloadLater = true; return; }
+      upd.reloadLater = false;
+      try { sessionStorage.setItem('inara.updated', '1'); } catch (e) { /* private mode */ }
+      location.reload();
+    });
+  }
   function applyUpdate(now) {
     if (!upd.ready || !upd.reg || !upd.reg.waiting) return;
     var w = upd.reg.waiting;
-    (window.InaraSaveNow() || Promise.resolve()).then(function () { w.postMessage('skip-waiting'); });
+    window.InaraSaveNow().then(function (err) {
+      if (err || window.InaraDirty()) { if (now) toast('Not updated yet: your latest changes aren’t saved'); return; }
+      w.postMessage('skip-waiting');
+    });
   }
   window.InaraUpdateState = function () { if (location.hash === '#/settings') renderSettings(); };
 
@@ -779,8 +820,9 @@
     window.addEventListener('pagehide', function () { window.InaraSaveNow(); });
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState !== 'hidden') return;
+      if (upd.reloadLater) return reloadWhenSaved();
       var p = window.InaraSaveNow();
-      if (upd.ready) (p || Promise.resolve()).then(function () { applyUpdate(false); });
+      if (upd.ready) p.then(function (err) { if (!err) applyUpdate(false); });
     });
     route();
     try { if (sessionStorage.getItem('inara.updated')) { sessionStorage.removeItem('inara.updated'); toast('Inara was updated to ' + VERSION); } } catch (e) { /* private mode */ }

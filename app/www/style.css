@@ -47,6 +47,7 @@ span.meta { display: block; }
 .big-quote { font: italic 22px/1.4 var(--write-font); color: var(--ink); }
 .warn { background: var(--warn-bg); color: var(--warn-ink); border-radius: 12px; padding: 12px 14px; margin: 0 0 14px; font-size: 14px; }
 .warn a { color: inherit; font-weight: 600; }
+#saved.not-saved { color: var(--danger); font-weight: 700; }
 .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 h2.group { margin: 26px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: var(--soft); }
 h2.group .meta { display: inline; text-transform: none; }

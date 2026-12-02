@@ -318,6 +318,110 @@ async function noSideScroll(page) {
       await ctx.close();
     }
 
+    // ---- storage trouble never loses her writing (review 2026-12-02)
+    {
+      const faults = () => {
+        window.__f = { drop: 0, failPut: null, openThrows: 0 };
+        const tx = IDBDatabase.prototype.transaction;
+        IDBDatabase.prototype.transaction = function () { if (window.__f.drop > 0) { window.__f.drop--; this.close(); } return tx.apply(this, arguments); };
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (v, k) {
+          if (window.__f.failPut && window.__f.failPut.test(String(k))) { const e = new Error('full'); e.name = 'QuotaExceededError'; throw e; }
+          return put.apply(this, arguments);
+        };
+        const open = IDBFactory.prototype.open;
+        IDBFactory.prototype.open = function () { if (window.__f.openThrows > 0) { window.__f.openThrows--; throw new Error('open failed'); } return open.apply(this, arguments); };
+      };
+      const { page, ctx, errors } = await newPage(browser, faults);
+      await page.click('#new-story'); await page.fill('#pt', 'Kept'); await page.click('#pt-ok');
+      await page.fill('#ch-body', 'First words.');
+      assert.strictEqual(await page.evaluate(() => InaraSaveNow()), '');
+      // bug: iPhone dropped the database connection while in the background; every later save failed until a relaunch
+      await page.evaluate(() => { window.__f.drop = 1; });
+      await page.fill('#ch-body', 'After the connection dropped.');
+      assert.strictEqual(await page.evaluate(() => InaraSaveNow()), '');
+      assert.strictEqual(await page.textContent('#saved'), 'Saved');
+      // bug: a failed save showed a 2.6 s toast, then "Saving…", and leaving the app didn't try again
+      await page.evaluate(() => { window.__f.failPut = /^state$/; });
+      await page.fill('#ch-body', 'Written while the phone was full.');
+      assert.ok(await page.evaluate(() => InaraSaveNow()));
+      assert.strictEqual(await page.textContent('#saved'), 'Not saved');
+      assert.strictEqual(await page.evaluate(() => InaraDirty()), true);
+      await page.evaluate(() => { window.__f.failPut = null; });
+      await page.waitForFunction(() => document.querySelector('#saved').textContent === 'Saved', null, { timeout: 10000 }); // retried by itself
+      assert.strictEqual(await page.evaluate(() => InaraDirty()), false);
+      // bug: a restore went ahead although the copy of the current library couldn't be kept
+      await page.goto(URL + '#/settings');
+      await page.evaluate(() => { window.__f.failPut = /^copy:/; });
+      const other = JSON.stringify({ app: 'Inara', notes: [], library: { stories: [{ id: 'o1', title: 'Other', chapters: [{ id: 'c1', body: 'x' }] }] } });
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#restore')]);
+      await chooser.setFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(other) });
+      await page.click('#sheet .btn.primary');
+      await page.getByText('Nothing was replaced', { exact: false }).waitFor();
+      await page.evaluate(() => { window.__f.failPut = null; });
+      await page.reload(); await page.waitForSelector('html[data-ready]');
+      await page.goto(URL + '#/');
+      assert.ok((await page.textContent('.card')).includes('Kept'));
+      assert.ok(!(await page.textContent('main')).includes('Other'));
+      // bug: pruning deleted copies kept before a restore / of damaged data after 14 days (only daily copies go)
+      await page.evaluate(() => new Promise(res => {
+        const r = indexedDB.open('inara', 1);
+        r.onsuccess = () => { const t = r.result.transaction('kv', 'readwrite'), st = t.objectStore('kv');
+          st.put({ text: 'old daily', at: 1 }, 'copy:state-2020-01-01');
+          st.put({ text: 'old tagged', at: 1 }, 'copy:state-2020-01-01-before-restore');
+          const g = st.get('state'); g.onsuccess = () => { const v = g.result; v.at = Date.now() - 864e5; st.put(v, 'state'); };
+          t.oncomplete = () => { r.result.close(); res(); }; };
+      }));
+      await page.click('.card'); await page.click('.chapter-link >> nth=0');
+      await page.fill('#ch-body', 'A new day.');
+      assert.strictEqual(await page.evaluate(() => InaraSaveNow()), '');
+      const names = (await page.evaluate(() => InaraStore.list())).map(c => c.name);
+      assert.ok(names.includes('state-2020-01-01-before-restore'), JSON.stringify(names));
+      assert.ok(!names.includes('state-2020-01-01'), JSON.stringify(names));
+      assert.deepStrictEqual(errors.filter(e => !/QuotaExceededError: full/.test(e)), []); // the injected fault itself
+      n++;
+      await ctx.close();
+
+      // bug: if the database didn't open once, the app silently used localStorage and showed an empty library
+      const b = await newPage(browser, faults);
+      await b.page.click('#new-story'); await b.page.fill('#pt', 'Still here'); await b.page.click('#pt-ok');
+      await b.page.fill('#ch-body', 'Words.');
+      assert.strictEqual(await b.page.evaluate(() => InaraSaveNow()), '');
+      await b.page.evaluate(() => { sessionStorage.setItem('openThrows', '2'); });
+      await b.page.addInitScript(() => { window.__f.openThrows = +(sessionStorage.getItem('openThrows') || 0); sessionStorage.removeItem('openThrows'); });
+      await b.page.reload(); await b.page.waitForSelector('html[data-ready]');
+      await b.page.goto(URL + '#/');
+      assert.ok((await b.page.textContent('.card')).includes('Still here')); // tried again
+      assert.strictEqual(await b.page.evaluate(() => InaraStore.usingFallback()), false);
+      await b.page.evaluate(() => { sessionStorage.setItem('openThrows', '9'); });
+      await b.page.reload(); await b.page.waitForSelector('html[data-ready]');
+      await b.page.getByText('Your saved stories couldn’t be opened.').waitFor(); // warned, not an empty library
+      assert.strictEqual(await b.page.evaluate(() => InaraStore.usingFallback()), false);
+      await b.page.evaluate(() => { window.__f.openThrows = 0; });
+      await b.page.reload(); await b.page.waitForSelector('html[data-ready]');
+      assert.ok((await b.page.textContent('.card')).includes('Still here'));
+      assert.deepStrictEqual(b.errors, []);
+      n++;
+      await b.ctx.close();
+    }
+
+    // ---- a backup whose share sheet failed isn't marked as sent
+    {
+      const { page, ctx, errors } = await newPage(browser, () => {
+        navigator.canShare = d => !!(d && d.files && d.files.length);
+        navigator.share = async () => { throw new TypeError('share failed'); };
+      });
+      await page.goto(URL + '#/notes');
+      await page.fill('#note-text', 'A note');
+      await page.click('#note-save');
+      await page.click('#send-notes');
+      await page.getByText('Not marked as sent', { exact: false }).waitFor();
+      assert.ok((await page.textContent('.note .status')).includes('Not sent yet'));
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
     // ---- Home Screen app: opens without internet, and updates itself
     {
       const { page, ctx, errors } = await newPage(browser);
