@@ -1,0 +1,6 @@
+{
+  "name": "inara",
+  "private": true,
+  "description": "Inara: a story-writing Home Screen web app for iPhone (chapters you can move, characters, notes for autopilot, self-updating).",
+  "scripts": { "test": "node tests/run-all.cjs", "release": "node tools/release.cjs" }
+}

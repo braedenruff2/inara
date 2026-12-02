@@ -1,0 +1,368 @@
+// Browser tests: the real page in Chromium at phone size (Playwright). Run: node tests/e2e.cjs
+'use strict';
+const assert = require('assert');
+const path = require('path');
+let chromium;
+try { ({ chromium } = require('playwright')); } catch (e) { console.log('e2e: SKIPPED (no playwright)'); process.exit(process.env.REQUIRE_ALL ? 1 : 0); }
+const fs = require('fs');
+const { serve } = require('./lib/server.cjs');
+let URL, srv;
+
+async function newPage(browser, init) {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: false });
+  await ctx.route(u => !String(u).startsWith(URL.replace(/\/app\/www\/$/, '')), r => r.abort()); // nothing but the app itself
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  if (init) await page.addInitScript(init);
+  await page.goto(URL);
+  await page.waitForSelector('html[data-ready]');
+  return { page, ctx, errors };
+}
+async function dragHandle(page, fromIdx, toIdx) {
+  const handles = page.locator('#chapter-list .handle');
+  const a = await handles.nth(fromIdx).boundingBox(), b = await handles.nth(toIdx).boundingBox();
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  const steps = 12, y0 = a.y + a.height / 2, y1 = b.y + b.height / 2 + (toIdx > fromIdx ? 10 : -10);
+  for (let i = 1; i <= steps; i++) await page.mouse.move(a.x + a.width / 2, y0 + (y1 - y0) * i / steps);
+  await page.mouse.up();
+}
+async function titles(page) { return page.$$eval('#chapter-list .ttl', els => els.map(e => e.textContent)); }
+async function noSideScroll(page) {
+  const w = await page.evaluate(() => document.documentElement.scrollWidth);
+  assert.ok(w <= 390, 'page wider than the phone: ' + w);
+}
+
+(async () => {
+  srv = await serve(path.join(__dirname, '..'));
+  URL = srv.url + '/app/www/';
+  const browser = await chromium.launch();
+  let n = 0;
+  try {
+    // ---- writing a story: new story, chapters, moving between them
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      await page.getByText('Every story starts with a blank page.').waitFor();
+      await noSideScroll(page);
+      await page.click('#new-story');
+      await page.fill('#pt', 'The Lighthouse');
+      await page.click('#pt-ok');
+      await page.waitForSelector('#ch-body');
+      await page.waitForFunction(() => document.activeElement.id === 'ch-body'); // the first chapter is ready to type in
+      await page.fill('#ch-body', 'The storm came in at night.');
+      await page.fill('#ch-title', 'Storm');
+      await page.waitForFunction(() => document.querySelector('#wc').textContent === '6 words');
+      await page.click('#next-new');
+      await page.waitForSelector('#ch-title[placeholder="Chapter 2"]');
+      await page.fill('#ch-body', 'Morning was quiet.');
+      await page.click('#next-new');
+      await page.waitForSelector('#ch-title[placeholder="Chapter 3"]');
+      await page.fill('#ch-body', 'Third.');
+      await page.fill('#ch-title', 'Shore');
+      // jump with the chapter picker, then prev/next
+      await page.selectOption('#jump', { index: 0 });
+      await page.waitForFunction(() => document.querySelector('#ch-title').value === 'Storm');
+      assert.strictEqual(await page.inputValue('#ch-body'), 'The storm came in at night.');
+      await page.click('#next');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value === 'Morning was quiet.');
+      assert.strictEqual(await page.getAttribute('#ch-title', 'placeholder'), 'Chapter 2');
+      await page.click('#prev');
+      await page.waitForFunction(() => document.querySelector('#ch-title').value === 'Storm');
+      n++;
+
+      // ---- chapters list: drag to reorder, the menu, delete + undo
+      await page.click('a[aria-label="Back to chapters"]');
+      await page.waitForSelector('#chapter-list');
+      assert.deepStrictEqual(await titles(page), ['Storm', 'Chapter 2', 'Shore']);
+      await noSideScroll(page);
+      await dragHandle(page, 2, 0);
+      assert.deepStrictEqual(await titles(page), ['Shore', 'Storm', 'Chapter 3']);
+      await dragHandle(page, 0, 2);
+      assert.deepStrictEqual(await titles(page), ['Storm', 'Chapter 2', 'Shore']);
+      await page.click('[data-more]:nth-of-type(1) >> nth=0');
+      await page.selectOption('#m-to', { value: '2' });
+      assert.deepStrictEqual(await titles(page), ['Chapter 1', 'Shore', 'Storm']);
+      await page.locator('[data-more]').nth(1).click();
+      await page.click('#m-up');
+      assert.deepStrictEqual(await titles(page), ['Shore', 'Chapter 2', 'Storm']);
+      await page.locator('[data-more]').nth(0).click();
+      await page.click('#m-del');
+      assert.deepStrictEqual(await titles(page), ['Chapter 1', 'Storm']);
+      await page.click('#toast button');
+      assert.deepStrictEqual(await titles(page), ['Shore', 'Chapter 2', 'Storm']);
+      await page.locator('[data-more]').nth(1).click();
+      await page.click('#m-rename');
+      await page.fill('#pt', 'Calm');
+      await page.click('#pt-ok');
+      assert.deepStrictEqual(await titles(page), ['Shore', 'Calm', 'Storm']);
+      n++;
+
+      // ---- characters
+      await page.click('a.tab:has-text("Characters")');
+      await page.click('#new-char');
+      await page.fill('#pt', 'Mara');
+      await page.click('#pt-ok');
+      await page.waitForSelector('[data-f="look"]');
+      assert.strictEqual(await page.inputValue('[data-f="role"]'), 'Main');
+      await page.fill('[data-f="look"]', 'Red coat, grey eyes');
+      await page.fill('[data-f="personality"]', 'Brave but secretive');
+      await page.check('[data-ap]:nth-of-type(1) >> nth=0');
+      await page.click('a[aria-label="Back"]');
+      await page.waitForSelector('.charlink');
+      assert.ok((await page.textContent('.charlink')).includes('Brave but secretive'));
+      assert.ok((await page.textContent('.charlink')).includes('in 1 chapter'));
+      await page.click('#new-char'); await page.fill('#pt', 'Old Tom'); await page.click('#pt-ok');
+      await page.waitForSelector('[data-f="role"]');
+      assert.strictEqual(await page.inputValue('[data-f="role"]'), 'Supporting');
+      await page.click('a[aria-label="Back"]');
+      await page.waitForSelector('h2.group:has-text("Supporting")');
+      assert.deepStrictEqual(await page.$$eval('h2.group', els => els.map(e => e.textContent.replace(/\s*\(.*/, ''))), ['Main', 'Supporting']);
+      // in the writing screen: who's in this chapter
+      await page.click('a.tab:has-text("Chapters")');
+      await page.click('.chapter-link >> nth=0');
+      await page.waitForSelector('#cast .badge');
+      await page.click('#cast');
+      await page.check('[data-ch]:nth-of-type(1) >> nth=1');
+      await page.click('[data-peek] >> nth=0');
+      await page.getByText('Red coat, grey eyes').waitFor();
+      await page.click('#pk-back');
+      await page.click('#sheet [data-close] >> nth=-1');
+      assert.strictEqual(await page.textContent('#cast .badge'), '2');
+      n++;
+
+      // ---- notes for autopilot (from the writing screen, then back to it)
+      const editorHash = await page.evaluate(() => location.hash);
+      await page.click('a[aria-label="Notes for autopilot"]');
+      await page.click('[data-tag="Feature"]');
+      await page.fill('#note-text', 'A word goal for each chapter');
+      await page.click('#note-save');
+      await page.getByText('A word goal for each chapter').waitFor();
+      assert.ok((await page.textContent('.note')).includes('Not sent yet'));
+      const note = await page.evaluate(() => InaraTest.state().notes[0]);
+      assert.strictEqual(note.tag, 'Feature');
+      assert.strictEqual(note.where, editorHash);
+      await page.click('a[aria-label="Back"]');
+      await page.waitForSelector('#ch-body');
+      n++;
+
+      // ---- details, settings, persistence across a restart
+      await page.click('a[aria-label="Back to chapters"]');
+      await page.click('a.tab:has-text("Details")');
+      await page.fill('[data-f="genre"]', 'Mystery');
+      await page.fill('[data-f="blurb"]', 'A keeper finds a letter.');
+      await page.goto(URL + '#/settings');
+      await page.click('[data-theme="dark"]');
+      assert.strictEqual(await page.getAttribute('html', 'data-theme'), 'dark');
+      await page.fill('#size', '22');
+      await page.dispatchEvent('#size', 'input');
+      await page.evaluate(() => InaraSaveNow());
+      await page.reload(); await page.waitForSelector('html[data-ready]');
+      assert.strictEqual(await page.getAttribute('html', 'data-theme'), 'dark');
+      await page.goto(URL + '#/');
+      await page.reload(); await page.waitForSelector('html[data-ready]');
+      await page.waitForSelector('.card');
+      const card = await page.textContent('.card');
+      assert.ok(card.includes('The Lighthouse') && card.includes('Mystery') && card.includes('3 chapters') && card.includes('10 words'), card);
+      const st = await page.evaluate(() => InaraTest.state());
+      assert.strictEqual(st.settings.size, 22);
+      assert.deepStrictEqual(st.stories[0].chapters.map(c => c.title), ['Shore', 'Calm', 'Storm']);
+      assert.strictEqual(st.stories[0].characters.length, 2);
+      n++;
+
+      // ---- Back (closes a pop-up first, then goes up a screen)
+      await page.click('.card');
+      await page.click('.chapter-link >> nth=0');
+      await page.waitForSelector('#ch-body');
+      await page.click('#cast');
+      assert.strictEqual(await page.evaluate(() => InaraBack()), true); // closes the pop-up first
+      assert.strictEqual(await page.$('#sheet.open'), null);
+      assert.strictEqual(await page.evaluate(() => InaraBack()), true);
+      await page.waitForSelector('#chapter-list');
+      assert.strictEqual(await page.evaluate(() => InaraBack()), true);
+      await page.waitForSelector('#new-story');
+      assert.strictEqual(await page.evaluate(() => InaraBack()), false); // library: leave the app
+      n++;
+
+      // ---- delete the story, restore it
+      await page.click('.card');
+      await page.click('a.tab:has-text("Details")');
+      await page.click('#del-story');
+      await page.click('#sheet .btn.danger');
+      await page.getByText('Every story starts with a blank page.').waitFor();
+      await page.click('a[href="#/deleted"]');
+      await page.click('[data-restore]');
+      await page.waitForSelector('#chapter-list');
+      n++;
+      assert.deepStrictEqual(errors, []);
+      await ctx.close();
+    }
+
+    // ---- backups: the share sheet gets one file with her notes first; status Sent; cancelled = not sent
+    {
+      const { page, ctx, errors } = await newPage(browser, () => {
+        window.__shared = []; window.__cancel = false;
+        navigator.canShare = d => !!(d && d.files && d.files.length);
+        navigator.share = async d => {
+          if (window.__cancel) { const e = new Error('cancel'); e.name = 'AbortError'; throw e; }
+          window.__shared.push({ name: d.files[0].name, text: await d.files[0].text() });
+        };
+      });
+      await page.click('#new-story'); await page.fill('#pt', 'Secret'); await page.click('#pt-ok');
+      await page.fill('#ch-body', 'Private words.');
+      await page.goto(URL + '#/notes');
+      await page.fill('#note-text', 'Bigger buttons');
+      await page.click('#note-save');
+      assert.ok((await page.textContent('.note')).includes('Not sent yet'));
+      await page.evaluate(() => { window.__cancel = true; });
+      await page.click('#send-notes');
+      await page.getByText('Not sent', { exact: true }).waitFor();
+      assert.strictEqual(await page.evaluate(() => window.__shared.length), 0);
+      await page.evaluate(() => { window.__cancel = false; });
+      await page.click('#send-notes');
+      await page.waitForFunction(() => document.querySelector('.note .status').textContent === 'Sent');
+      const sent = await page.evaluate(() => window.__shared[0]);
+      assert.ok(/^inara-backup-\d{4}-\d{2}-\d{2}-\d{4}\.json$/.test(sent.name), sent.name);
+      const j = JSON.parse(sent.text);
+      assert.strictEqual(j.app, 'Inara');
+      assert.strictEqual(j.notes[0].text, 'Bigger buttons');
+      assert.strictEqual(j.library.stories[0].chapters[0].body, 'Private words.');
+      assert.ok(sent.text.indexOf('"notes"') < sent.text.indexOf('"library"'));
+      // the library reminds her when notes wait or nothing was backed up for days
+      await page.evaluate(() => { const s = InaraTest.state(); s.notes.unshift({ id: 'nx', at: new Date().toISOString(), where: '#/', tag: 'Idea', text: 'Later' }); });
+      await page.goto(URL + '#/');
+      await page.waitForSelector('#nudge-backup');
+      assert.ok((await page.textContent('.warn')).includes('1 note'));
+      await page.click('#nudge-backup');
+      await page.waitForFunction(() => !document.querySelector('#nudge-backup'));
+      // story export goes through the share sheet as text
+      await page.click('.card'); await page.click('a.tab:has-text("Details")'); await page.click('#export');
+      await page.waitForFunction(() => window.__shared.length === 3);
+      const ex = await page.evaluate(() => window.__shared[2]);
+      assert.strictEqual(ex.name, 'Secret.txt'); assert.ok(ex.text.includes('Private words.'));
+      // restoring a backup file (with a copy of the current library kept first)
+      await page.goto(URL + '#/settings');
+      const other = JSON.stringify({ app: 'Inara', notes: [], library: { stories: [{ id: 'o1', title: 'From the backup', chapters: [{ id: 'c1', body: 'one two three' }] }] } });
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#restore')]);
+      await chooser.setFiles({ name: 'inara-backup.json', mimeType: 'application/json', buffer: Buffer.from(other) });
+      await page.getByText('3 words').waitFor();
+      await page.click('#sheet .btn.primary');
+      await page.waitForSelector('.card');
+      assert.ok((await page.textContent('.card')).includes('From the backup'));
+      await page.goto(URL + '#/settings');
+      await page.waitForSelector('[data-copy]');
+      assert.ok((await page.textContent('#copies')).includes('before a restore'));
+      await page.click('[data-copy]'); await page.click('#sheet .btn.primary');
+      await page.waitForSelector('.card');
+      assert.ok((await page.textContent('.card')).includes('Secret'));
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
+    // ---- saved in IndexedDB; a new day keeps yesterday's version as an earlier copy
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      await page.click('#new-story'); await page.fill('#pt', 'Day one'); await page.click('#pt-ok');
+      await page.fill('#ch-body', 'Monday words.');
+      await page.evaluate(() => InaraSaveNow());
+      // pretend that save was yesterday
+      await page.evaluate(() => new Promise(res => {
+        const r = indexedDB.open('inara', 1);
+        r.onsuccess = () => { const t = r.result.transaction('kv', 'readwrite'), st = t.objectStore('kv');
+          const g = st.get('state'); g.onsuccess = () => { const v = g.result; v.at = Date.now() - 864e5; st.put(v, 'state'); };
+          t.oncomplete = () => { r.result.close(); res(); }; };
+      }));
+      await page.fill('#ch-body', 'Tuesday words.');
+      await page.evaluate(() => InaraSaveNow());
+      const copies = await page.evaluate(() => InaraStore.list());
+      assert.strictEqual(copies.length, 1);
+      assert.ok(copies[0].name.startsWith('state-') && !copies[0].label.includes('('), JSON.stringify(copies));
+      assert.ok((await page.evaluate(n => InaraStore.readCopy(n), copies[0].name)).includes('Monday words.'));
+      await page.evaluate(() => InaraSaveNow());
+      assert.strictEqual((await page.evaluate(() => InaraStore.list())).length, 1); // one per day
+      await page.reload(); await page.waitForSelector('html[data-ready]');
+      await page.goto(URL + '#/'); await page.click('.card'); await page.click('.chapter-link >> nth=0');
+      assert.strictEqual(await page.inputValue('#ch-body'), 'Tuesday words.');
+      assert.strictEqual(await page.evaluate(() => InaraStore.usingFallback()), false);
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
+    // ---- a damaged save doesn't break the app, and the damaged version is kept
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      await page.evaluate(() => new Promise(res => {
+        const r = indexedDB.open('inara', 1);
+        r.onsuccess = () => { const t = r.result.transaction('kv', 'readwrite'); t.objectStore('kv').put({ text: '{broken', at: Date.now() }, 'state');
+          t.oncomplete = () => { r.result.close(); res(); }; };
+      }));
+      await page.reload(); await page.waitForSelector('html[data-ready]');
+      await page.getByText('Your saved stories couldn’t be opened.').waitFor();
+      await page.click('#new-story'); await page.fill('#pt', 'New one'); await page.click('#pt-ok');
+      await page.fill('#ch-body', 'Hello');
+      await page.evaluate(() => InaraSaveNow());
+      const copies = await page.evaluate(() => InaraStore.list());
+      assert.ok(copies.some(c => c.label.includes('couldn’t be opened')), JSON.stringify(copies));
+      const kept = copies.filter(c => c.name.includes('damaged'))[0].name;
+      assert.strictEqual(await page.evaluate(n => InaraStore.readCopy(n), kept), '{broken');
+      await page.goto(URL + '#/');
+      await page.click('#carry-on'); await page.click('#sheet .btn.danger');
+      await page.waitForFunction(() => !document.querySelector('#carry-on'));
+      await page.reload(); await page.waitForSelector('html[data-ready]');
+      assert.ok((await page.textContent('.card')).includes('New one'));
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
+    // ---- Home Screen app: opens without internet, and updates itself
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      await page.evaluate(() => navigator.serviceWorker.ready);
+      await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+      await page.click('#new-story'); await page.fill('#pt', 'Offline story'); await page.click('#pt-ok');
+      await page.evaluate(() => InaraSaveNow());
+      await ctx.setOffline(true);
+      await page.reload(); await page.waitForSelector('html[data-ready]');
+      await page.goto(URL + '#/');
+      assert.ok((await page.textContent('.card')).includes('Offline story'));
+      await ctx.setOffline(false);
+      // a new version is published
+      const root = path.join(__dirname, '..', 'app', 'www');
+      srv.overrides['/app/www/version.js'] = fs.readFileSync(path.join(root, 'version.js'), 'utf8').replace(/INARA_VERSION = '[^']*'/, "INARA_VERSION = '9.9.9'");
+      srv.overrides['/app/www/sw.js'] = fs.readFileSync(path.join(root, 'sw.js'), 'utf8').replace(/var VERSION = '[^']*'/, "var VERSION = '9.9.9'");
+      await page.goto(URL + '#/settings');
+      assert.ok((await page.textContent('main')).includes('Updates arrive by themselves'));
+      await page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update()));
+      await page.waitForSelector('#up-now', { timeout: 15000 });
+      await page.click('#up-now');
+      await page.getByText('Inara was updated to 9.9.9').waitFor({ timeout: 15000 });
+      await page.goto(URL + '#/');
+      assert.ok((await page.textContent('.card')).includes('Offline story')); // her stories are untouched
+      delete srv.overrides['/app/www/version.js']; delete srv.overrides['/app/www/sw.js'];
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
+    // ---- every file the app uses is kept for offline use (sw.js FILES matches app/www)
+    {
+      const root = path.join(__dirname, '..', 'app', 'www');
+      const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
+      const listed = JSON.parse(sw.match(/var FILES = (\[[\s\S]*?\]);/)[1].replace(/'/g, '"'));
+      const have = [];
+      (function walk(d, rel) { for (const f of fs.readdirSync(d)) { const p = path.join(d, f), r = rel ? rel + '/' + f : f; if (fs.statSync(p).isDirectory()) walk(p, r); else if (r !== 'sw.js') have.push(r); } })(root, '');
+      assert.deepStrictEqual(listed.filter(f => f !== './').sort(), have.sort(), 'run node tools/release.cjs');
+      const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+      for (const m of html.matchAll(/(?:src|href)="([^"#:]+)"/g)) assert.ok(listed.includes(m[1]), m[1] + ' is not in sw.js FILES');
+      n++;
+    }
+  } finally {
+    await browser.close();
+    srv.close();
+  }
+  console.log('e2e: ' + n + ' tests passed');
+})().catch(e => { console.error(e); process.exit(1); });

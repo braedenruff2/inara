@@ -1,0 +1,389 @@
+/* Inara's data and rules, with no screen code, so they can be unit-tested in Node (tests/unit.cjs).
+   Everything lives in one state object: stories (each with chapters, characters and its own trash), the
+   "Notes for autopilot", deleted stories, and settings. validate() cleans anything loaded from storage or a backup
+   so a damaged file can never break the app or lose the readable parts. */
+(function (root) {
+  'use strict';
+  var VERSION = 1;
+  var ROLES = ['Main', 'Supporting', 'Minor', 'Other'];
+  var NOTE_TAGS = ['Idea', 'Feature', 'Bug', 'Wording'];
+  var STATUSES = ['Draft', 'Done'];
+  var MAX_NOTE = 4000;
+  var MAX_NOTES = 300;
+  var TRASH_DAYS = 30;
+  var CHAR_FIELDS = ['name', 'role', 'age', 'look', 'personality', 'backstory', 'goals', 'notes'];
+
+  var seq = 0;
+  function newId(prefix, now) {
+    var t = (now ? now.getTime() : Date.now()).toString(36);
+    var r = Math.floor(Math.random() * 1679616).toString(36);
+    return (prefix || 'x') + t + r + (++seq).toString(36);
+  }
+  function iso(now) { return (now || new Date()).toISOString(); }
+  function str(v, max) { return typeof v === 'string' ? (max ? v.slice(0, max) : v) : ''; }
+  function isDate(v) { return typeof v === 'string' && !isNaN(Date.parse(v)); }
+  function clampIndex(i, n) { i = Math.round(Number(i)); if (isNaN(i)) i = n; return Math.max(0, Math.min(n, i)); }
+
+  function defaults() {
+    return { v: VERSION, stories: [], deleted: [], notes: [], settings: { theme: 'light', size: 18, font: 'serif' } };
+  }
+
+  // ---------------------------------------------------------------- words
+  function wordCount(text) {
+    var m = String(text || '').match(/[^\s—–]+/g);
+    if (!m) return 0;
+    var n = 0;
+    for (var i = 0; i < m.length; i++) if (/[0-9A-Za-zÀ-￿]/.test(m[i])) n++;
+    return n;
+  }
+  function storyWords(s) {
+    var n = 0;
+    (s && s.chapters || []).forEach(function (c) { n += wordCount(c.body); });
+    return n;
+  }
+
+  // ---------------------------------------------------------------- stories
+  function findStory(state, id) {
+    for (var i = 0; i < state.stories.length; i++) if (state.stories[i].id === id) return state.stories[i];
+    return null;
+  }
+  function touch(s, now) { s.updated = iso(now); }
+
+  function addStory(state, title, now) {
+    now = now || new Date();
+    var s = {
+      id: newId('s', now), title: String(title || '').trim().slice(0, 200) || 'Untitled story',
+      blurb: '', genre: '', plot: '', created: iso(now), updated: iso(now),
+      chapters: [], characters: [], trash: []
+    };
+    state.stories.unshift(s);
+    addChapter(s, '', null, now);
+    return s;
+  }
+
+  /* Deleted stories wait 30 days in "Recently deleted" before they go for good. */
+  function deleteStory(state, id, now) {
+    var s = findStory(state, id);
+    if (!s) return false;
+    state.stories = state.stories.filter(function (x) { return x.id !== id; });
+    state.deleted.unshift({ at: iso(now), story: s });
+    return true;
+  }
+  function restoreStory(state, id) {
+    for (var i = 0; i < state.deleted.length; i++) {
+      if (state.deleted[i].story.id === id) {
+        var s = state.deleted[i].story;
+        state.deleted.splice(i, 1);
+        state.stories.unshift(s);
+        return s;
+      }
+    }
+    return null;
+  }
+  /* Removes trash older than 30 days (stories, chapters, characters). Returns how many went. */
+  function purgeOld(state, now) {
+    var limit = (now || new Date()).getTime() - TRASH_DAYS * 864e5, n = 0;
+    var keep = state.deleted.filter(function (d) { return Date.parse(d.at) >= limit; });
+    n += state.deleted.length - keep.length;
+    state.deleted = keep;
+    state.stories.forEach(function (s) {
+      var k = s.trash.filter(function (t) { return Date.parse(t.at) >= limit; });
+      n += s.trash.length - k.length;
+      s.trash = k;
+    });
+    return n;
+  }
+
+  function sortedStories(state) {
+    return state.stories.slice().sort(function (a, b) { return a.updated < b.updated ? 1 : a.updated > b.updated ? -1 : 0; });
+  }
+
+  // ---------------------------------------------------------------- chapters
+  function chapterIndex(s, cid) {
+    for (var i = 0; i < s.chapters.length; i++) if (s.chapters[i].id === cid) return i;
+    return -1;
+  }
+  function findChapter(s, cid) { var i = chapterIndex(s, cid); return i < 0 ? null : s.chapters[i]; }
+  /* A chapter's shown name: its title, or "Chapter N" by where it sits now. */
+  function chapterLabel(s, c) {
+    var i = chapterIndex(s, c.id);
+    return c.title && c.title.trim() ? c.title.trim() : 'Chapter ' + (i + 1);
+  }
+  /* New chapter at the end, or right after the chapter `afterId`. */
+  function addChapter(s, title, afterId, now) {
+    now = now || new Date();
+    var c = { id: newId('c', now), title: String(title || '').slice(0, 200), body: '', status: 'Draft', created: iso(now), updated: iso(now) };
+    var at = afterId ? chapterIndex(s, afterId) + 1 : s.chapters.length;
+    if (at <= 0) at = s.chapters.length;
+    s.chapters.splice(at, 0, c);
+    touch(s, now);
+    return c;
+  }
+  /* Moves a chapter from one place to another (both 0-based; `to` is where it ends up). */
+  function moveChapter(s, from, to) {
+    var n = s.chapters.length;
+    if (from < 0 || from >= n) return false;
+    to = clampIndex(to, n - 1);
+    if (from === to) return false;
+    var c = s.chapters.splice(from, 1)[0];
+    s.chapters.splice(to, 0, c);
+    touch(s);
+    return true;
+  }
+  function deleteChapter(s, cid, now) {
+    var i = chapterIndex(s, cid);
+    if (i < 0) return false;
+    var c = s.chapters.splice(i, 1)[0], cast = [];
+    s.characters.forEach(function (ch) {
+      if (ch.chapters.indexOf(cid) >= 0) cast.push(ch.id);
+      ch.chapters = ch.chapters.filter(function (x) { return x !== cid; });
+    });
+    s.trash.unshift({ kind: 'chapter', at: iso(now), index: i, item: c, cast: cast });
+    touch(s, now);
+    return true;
+  }
+  function updateChapter(s, cid, patch, now) {
+    var c = findChapter(s, cid);
+    if (!c) return null;
+    var changed = false;
+    if (typeof patch.title === 'string' && patch.title !== c.title) { c.title = patch.title.slice(0, 200); changed = true; }
+    if (typeof patch.body === 'string' && patch.body !== c.body) { c.body = patch.body; changed = true; }
+    if (STATUSES.indexOf(patch.status) >= 0 && patch.status !== c.status) { c.status = patch.status; changed = true; }
+    if (changed) { c.updated = iso(now); touch(s, now); }
+    return c;
+  }
+  /* The chapters before and after one (null at either end). */
+  function neighbours(s, cid) {
+    var i = chapterIndex(s, cid);
+    return { prev: i > 0 ? s.chapters[i - 1] : null, next: i >= 0 && i < s.chapters.length - 1 ? s.chapters[i + 1] : null, index: i, count: s.chapters.length };
+  }
+
+  // ---------------------------------------------------------------- characters
+  function findCharacter(s, id) {
+    for (var i = 0; i < s.characters.length; i++) if (s.characters[i].id === id) return s.characters[i];
+    return null;
+  }
+  function addCharacter(s, name, role, now) {
+    var ch = { id: newId('p', now), name: String(name || '').trim().slice(0, 120) || 'New character', role: ROLES.indexOf(role) >= 0 ? role : 'Main',
+      age: '', look: '', personality: '', backstory: '', goals: '', notes: '', chapters: [], created: iso(now), updated: iso(now) };
+    s.characters.push(ch);
+    touch(s, now);
+    return ch;
+  }
+  function updateCharacter(s, id, patch, now) {
+    var ch = findCharacter(s, id);
+    if (!ch) return null;
+    var changed = false;
+    CHAR_FIELDS.forEach(function (f) {
+      if (typeof patch[f] !== 'string' || patch[f] === ch[f]) return;
+      if (f === 'role' && ROLES.indexOf(patch[f]) < 0) return;
+      ch[f] = f === 'name' ? patch[f].slice(0, 120) : patch[f];
+      changed = true;
+    });
+    if (changed) { ch.updated = iso(now); touch(s, now); }
+    return ch;
+  }
+  /* Turns "appears in this chapter" on or off for a character. */
+  function setAppears(s, charId, chapterId, on) {
+    var ch = findCharacter(s, charId);
+    if (!ch || chapterIndex(s, chapterId) < 0) return false;
+    var has = ch.chapters.indexOf(chapterId) >= 0;
+    if (on && !has) ch.chapters.push(chapterId);
+    else if (!on && has) ch.chapters = ch.chapters.filter(function (x) { return x !== chapterId; });
+    else return false;
+    touch(s);
+    return true;
+  }
+  function charactersIn(s, chapterId) {
+    return s.characters.filter(function (ch) { return ch.chapters.indexOf(chapterId) >= 0; });
+  }
+  /* Characters grouped by role, in role order, keeping her own order inside each group. */
+  function groupedCharacters(s) {
+    return ROLES.map(function (r) { return { role: r, list: s.characters.filter(function (c) { return c.role === r; }) }; })
+      .filter(function (g) { return g.list.length; });
+  }
+  /* Moves a character up or down within its role group. */
+  function moveCharacter(s, id, dir) {
+    var ch = findCharacter(s, id);
+    if (!ch) return false;
+    var same = s.characters.filter(function (c) { return c.role === ch.role; });
+    var k = same.indexOf(ch), other = same[k + (dir < 0 ? -1 : 1)];
+    if (!other) return false;
+    var a = s.characters.indexOf(ch), b = s.characters.indexOf(other);
+    s.characters[a] = other; s.characters[b] = ch;
+    touch(s);
+    return true;
+  }
+  function deleteCharacter(s, id, now) {
+    var ch = findCharacter(s, id);
+    if (!ch) return false;
+    var i = s.characters.indexOf(ch);
+    s.characters.splice(i, 1);
+    s.trash.unshift({ kind: 'character', at: iso(now), index: i, item: ch });
+    touch(s, now);
+    return true;
+  }
+  function restoreFromTrash(s, itemId) {
+    for (var i = 0; i < s.trash.length; i++) {
+      var t = s.trash[i];
+      if (t.item.id !== itemId) continue;
+      s.trash.splice(i, 1);
+      var list = t.kind === 'chapter' ? s.chapters : s.characters;
+      list.splice(clampIndex(t.index, list.length), 0, t.item);
+      if (t.kind === 'character') {
+        t.item.chapters = t.item.chapters.filter(function (cid) { return chapterIndex(s, cid) >= 0; });
+      } else {
+        // the characters who were in it are in it again
+        (t.cast || []).forEach(function (pid) { var ch = findCharacter(s, pid); if (ch && ch.chapters.indexOf(t.item.id) < 0) ch.chapters.push(t.item.id); });
+      }
+      touch(s);
+      return t;
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------- notes for autopilot
+  function addNote(state, text, where, tag, now) {
+    var t = String(text == null ? '' : text).trim().slice(0, MAX_NOTE);
+    if (!t) return null;
+    var n = { id: newId('n', now), at: iso(now), where: String(where || '').slice(0, 80), tag: NOTE_TAGS.indexOf(tag) >= 0 ? tag : 'Idea', text: t };
+    state.notes.unshift(n);
+    if (state.notes.length > MAX_NOTES) state.notes.length = MAX_NOTES;
+    return n;
+  }
+  function editNote(state, id, text, now) {
+    var t = String(text == null ? '' : text).trim().slice(0, MAX_NOTE);
+    var n = state.notes.filter(function (x) { return x.id === id; })[0];
+    if (!n || !t) return null;
+    if (n.text !== t) { n.text = t; n.edited = iso(now); }
+    return n;
+  }
+  function removeNote(state, id) {
+    var n0 = state.notes.length;
+    state.notes = state.notes.filter(function (x) { return x.id !== id; });
+    return state.notes.length !== n0;
+  }
+  /* Replies the autopilot ships inside an app update (replies.js: {noteId: {v, text, at}}). A note is "answered" when
+     a reply exists and the note wasn't edited after it. */
+  function noteStatus(note, replies, syncedAt) {
+    var r = replies && replies[note.id];
+    if (r && (!note.edited || !r.at || Date.parse(r.at) >= Date.parse(note.edited))) return { kind: 'answered', reply: r };
+    if (syncedAt && Date.parse(syncedAt) >= Date.parse(note.edited || note.at)) return { kind: 'sent' };
+    return { kind: 'waiting' };
+  }
+
+  // ---------------------------------------------------------------- export
+  function storyText(s) {
+    var out = [s.title, ''];
+    if (s.blurb) out.push(s.blurb, '');
+    s.chapters.forEach(function (c) { out.push('', chapterLabel(s, c), '', c.body || ''); });
+    return out.join('\n').replace(/\n{4,}/g, '\n\n\n') + '\n';
+  }
+  function fileName(title, ext) {
+    var b = String(title || 'story').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'story';
+    return b + ext;
+  }
+
+  // ---------------------------------------------------------------- loading
+  function cleanChapter(c) {
+    if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !c.id) return null;
+    return { id: c.id.slice(0, 60), title: str(c.title, 200), body: str(c.body), status: STATUSES.indexOf(c.status) >= 0 ? c.status : 'Draft',
+      created: isDate(c.created) ? c.created : iso(), updated: isDate(c.updated) ? c.updated : iso() };
+  }
+  function cleanCharacter(ch) {
+    if (!ch || typeof ch !== 'object' || typeof ch.id !== 'string' || !ch.id) return null;
+    var o = { id: ch.id.slice(0, 60) };
+    CHAR_FIELDS.forEach(function (f) { o[f] = str(ch[f], f === 'name' ? 120 : (f === 'role' || f === 'age' ? 60 : 0)); });
+    if (!o.name.trim()) o.name = 'Unnamed';
+    if (ROLES.indexOf(o.role) < 0) o.role = 'Other';
+    o.chapters = Array.isArray(ch.chapters) ? ch.chapters.filter(function (x) { return typeof x === 'string'; }) : [];
+    o.created = isDate(ch.created) ? ch.created : iso();
+    o.updated = isDate(ch.updated) ? ch.updated : iso();
+    return o;
+  }
+  function cleanStory(s) {
+    if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id) return null;
+    var o = { id: s.id.slice(0, 60), title: str(s.title, 200) || 'Untitled story', blurb: str(s.blurb), genre: str(s.genre, 120),
+      plot: str(s.plot), created: isDate(s.created) ? s.created : iso(), updated: isDate(s.updated) ? s.updated : iso(),
+      chapters: [], characters: [], trash: [] };
+    var seen = {};
+    (Array.isArray(s.chapters) ? s.chapters : []).forEach(function (c) { c = cleanChapter(c); if (c && !seen[c.id]) { seen[c.id] = 1; o.chapters.push(c); } });
+    (Array.isArray(s.characters) ? s.characters : []).forEach(function (c) {
+      c = cleanCharacter(c); if (!c || seen[c.id]) return; seen[c.id] = 1;
+      c.chapters = c.chapters.filter(function (cid) { return chapterIndex(o, cid) >= 0; });
+      o.characters.push(c);
+    });
+    (Array.isArray(s.trash) ? s.trash : []).forEach(function (t) {
+      if (!t || (t.kind !== 'chapter' && t.kind !== 'character') || !isDate(t.at)) return;
+      var it = t.kind === 'chapter' ? cleanChapter(t.item) : cleanCharacter(t.item);
+      if (!it || seen[it.id]) return;
+      seen[it.id] = 1;
+      var e = { kind: t.kind, at: t.at, index: Math.max(0, Number(t.index) || 0), item: it };
+      if (t.kind === 'chapter' && Array.isArray(t.cast)) e.cast = t.cast.filter(function (x) { return typeof x === 'string'; });
+      o.trash.push(e);
+    });
+    return o;
+  }
+  function validate(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var d = defaults(), seen = {};
+    (Array.isArray(raw.stories) ? raw.stories : []).forEach(function (s) { s = cleanStory(s); if (s && !seen[s.id]) { seen[s.id] = 1; d.stories.push(s); } });
+    (Array.isArray(raw.deleted) ? raw.deleted : []).forEach(function (x) {
+      if (!x || !isDate(x.at)) return;
+      var s = cleanStory(x.story);
+      if (s && !seen[s.id]) { seen[s.id] = 1; d.deleted.push({ at: x.at, story: s }); }
+    });
+    (Array.isArray(raw.notes) ? raw.notes : []).slice(0, MAX_NOTES).forEach(function (n) {
+      if (!n || typeof n.text !== 'string' || !n.text.trim() || !isDate(n.at)) return;
+      var o = { id: str(n.id, 60) || newId('n'), at: n.at, where: str(n.where, 80), tag: NOTE_TAGS.indexOf(n.tag) >= 0 ? n.tag : 'Idea', text: n.text.trim().slice(0, MAX_NOTE) };
+      if (isDate(n.edited)) o.edited = n.edited;
+      d.notes.push(o);
+    });
+    var st = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
+    if (['light', 'dark', 'sepia'].indexOf(st.theme) >= 0) d.settings.theme = st.theme;
+    if (Number(st.size) >= 16 && Number(st.size) <= 28) d.settings.size = Math.round(Number(st.size));
+    if (st.font === 'sans' || st.font === 'serif') d.settings.font = st.font;
+    if (isDate(st.syncedAt)) d.settings.syncedAt = st.syncedAt;
+    if (isDate(st.changedAt)) d.settings.changedAt = st.changedAt;
+    return d;
+  }
+  /* Reads saved text; anything unreadable gives an empty library plus a flag (the screen offers the backups). */
+  function parse(text) {
+    if (!text) return { state: defaults(), ok: true, empty: true };
+    try {
+      var s = validate(JSON.parse(text));
+      return s ? { state: s, ok: true } : { state: defaults(), ok: false };
+    } catch (e) { return { state: defaults(), ok: false }; }
+  }
+  /* What goes to the Google Drive file: everything (it is her backup), with the notes first so the autopilot can
+     read them without reading her stories. */
+  function syncPayload(state, appVersion, now) {
+    return JSON.stringify({ app: 'Inara', format: VERSION, version: appVersion || '', savedAt: iso(now),
+      notes: state.notes, library: { stories: state.stories, deleted: state.deleted, settings: state.settings } });
+  }
+  /* A backup file (the Drive file, or a raw saved state) back into a state; null if it isn't one. */
+  function fromBackup(text) {
+    var j;
+    try { j = JSON.parse(text); } catch (e) { return null; }
+    if (!j || typeof j !== 'object') return null;
+    if (j.app === 'Inara' && j.library) return validate({ stories: j.library.stories, deleted: j.library.deleted, settings: j.library.settings, notes: j.notes });
+    if (Array.isArray(j.stories)) return validate(j);
+    return null;
+  }
+
+  var api = {
+    VERSION: VERSION, ROLES: ROLES, NOTE_TAGS: NOTE_TAGS, STATUSES: STATUSES, TRASH_DAYS: TRASH_DAYS,
+    defaults: defaults, newId: newId, wordCount: wordCount, storyWords: storyWords,
+    findStory: findStory, addStory: addStory, deleteStory: deleteStory, restoreStory: restoreStory, purgeOld: purgeOld, sortedStories: sortedStories,
+    chapterIndex: chapterIndex, findChapter: findChapter, chapterLabel: chapterLabel, addChapter: addChapter, moveChapter: moveChapter,
+    deleteChapter: deleteChapter, updateChapter: updateChapter, neighbours: neighbours,
+    findCharacter: findCharacter, addCharacter: addCharacter, updateCharacter: updateCharacter, setAppears: setAppears,
+    charactersIn: charactersIn, groupedCharacters: groupedCharacters, moveCharacter: moveCharacter, deleteCharacter: deleteCharacter,
+    restoreFromTrash: restoreFromTrash,
+    addNote: addNote, editNote: editNote, removeNote: removeNote, noteStatus: noteStatus,
+    storyText: storyText, fileName: fileName,
+    validate: validate, parse: parse, syncPayload: syncPayload, fromBackup: fromBackup
+  };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.InaraCore = api;
+})(this);
