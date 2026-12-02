@@ -155,3 +155,11 @@ html[data-theme="dark"] #toast { background: #ECE6F0; color: #1A1320; }
 #toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
 #toast button { border: 0; background: none; color: #D7B8F5; font-weight: 700; padding: 6px; cursor: pointer; }
 html[data-theme="dark"] #toast button { color: #6B3E96; }
+/* focus mode: only the writing; a quiet Done button brings the bars back */
+.unfocus { display: none; }
+.editor.focus .top, .editor.focus .bottom { display: none; }
+.editor.focus .unfocus { display: block; position: absolute; z-index: 6; top: calc(6px + env(safe-area-inset-top)); right: 10px; min-height: 36px;
+  padding: 0 14px; border: 1px solid var(--line); border-radius: 18px; background: var(--paper); color: var(--soft); font: inherit; font-size: 14px; opacity: .8; }
+.editor.focus .ch-title { padding-right: 84px; }
+.editor.focus .ch-title { padding-top: calc(14px + env(safe-area-inset-top)); }
+.editor.focus .ch-body { padding-bottom: calc(24px + env(safe-area-inset-bottom)); }

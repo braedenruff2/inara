@@ -318,6 +318,80 @@ async function noSideScroll(page) {
       await ctx.close();
     }
 
+    // ---- writing tools: find & replace (with undo), focus mode, goals, back where she was in each chapter
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      await page.click('#new-story'); await page.fill('#pt', 'Tools'); await page.click('#pt-ok');
+      const long = Array.from({ length: 200 }, (_, i) => 'Line ' + i + ' of the sea.').join('\n');
+      await page.fill('#ch-body', 'Anna walked. ' + long + '\nAnna stopped.');
+      await page.click('#next-new');
+      await page.waitForSelector('#ch-title[placeholder="Chapter 2"]');
+      await page.fill('#ch-body', 'Then anna ran to Annabelle.');
+      // find: count, per chapter, jump to a chapter with the match selected
+      await page.click('#tools'); await page.click('#t-find');
+      await page.fill('#fr-find', 'anna');
+      await page.waitForFunction(() => document.querySelector('#fr-count').textContent === '4 matches in 2 chapters');
+      await page.check('#fr-word');
+      await page.waitForFunction(() => document.querySelector('#fr-count').textContent === '3 matches in 2 chapters');
+      await page.click('[data-go] >> nth=0');
+      await page.waitForFunction(() => document.querySelector('#ch-title').value === '' && document.querySelector('#ch-body').value.startsWith('Anna walked'));
+      await page.waitForFunction(() => { const b = document.querySelector('#ch-body'); return document.activeElement === b && b.selectionStart === 0 && b.selectionEnd === 4; });
+      // Next goes to the following match, even far down (scrolled into view), then on to the next chapter
+      await page.click('#tools'); await page.click('#t-next');
+      await page.waitForFunction(() => { const b = document.querySelector('#ch-body'); return b.value.slice(b.selectionStart, b.selectionEnd) === 'Anna' && b.selectionStart > 1000; });
+      assert.ok(await page.evaluate(() => document.querySelector('#ch-body').scrollTop) > 500);
+      await page.click('#tools'); await page.click('#t-next');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value.startsWith('Then'));
+      // replace all, then undo
+      await page.click('#tools'); await page.click('#t-find');
+      await page.fill('#fr-repl', 'Ana');
+      await page.click('#fr-all');
+      await page.click('#sheet .btn.primary');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value === 'Then Ana ran to Annabelle.');
+      assert.ok((await page.evaluate(() => InaraTest.state().stories[0].chapters[0].body)).startsWith('Ana walked.'));
+      await page.click('#toast button');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value === 'Then anna ran to Annabelle.');
+      assert.ok((await page.evaluate(() => InaraTest.state().stories[0].chapters[0].body)).startsWith('Anna walked.'));
+      // goals: words per chapter in the footer, words today, goal reached
+      const soFar = await page.evaluate(() => InaraTest.state().settings.today.words);
+      assert.ok(soFar > 1000, String(soFar)); // everything typed today counts
+      await page.click('#tools');
+      await page.fill('#t-cgoal', '1500');
+      await page.fill('#t-dgoal', String(soFar + 5));
+      await page.click('#t-done');
+      await page.waitForFunction(() => document.querySelector('#wc').textContent === '5 / 1,500 words');
+      await page.focus('#ch-body'); await page.evaluate(() => { const b = document.querySelector('#ch-body'); b.setSelectionRange(b.value.length, b.value.length); });
+      await page.type('#ch-body', ' One two three four five six', { delay: 5 });
+      await page.getByText('Daily goal reached', { exact: false }).waitFor();
+      await page.click('#tools');
+      assert.ok((await page.textContent('#sheet')).includes('of ' + (soFar + 5).toLocaleString('en') + ' ✓'));
+      await page.click('#t-done');
+      // focus mode hides the bars; Done brings them back; it stays on across chapters
+      await page.click('#tools'); await page.click('#t-focus');
+      assert.strictEqual(await page.isVisible('#prev'), false);
+      assert.strictEqual(await page.isVisible('header.top'), false);
+      await page.goto(URL + '#/'); await page.click('.card'); await page.click('.chapter-link >> nth=0');
+      await page.waitForSelector('#unfocus', { state: 'visible' });
+      assert.strictEqual(await page.isVisible('#next'), false);
+      await page.click('#unfocus');
+      assert.strictEqual(await page.isVisible('#prev'), true);
+      // scroll + cursor are kept per chapter (also after a restart)
+      await page.evaluate(() => { const b = document.querySelector('#ch-body'); b.setSelectionRange(2000, 2000); b.scrollTop = 900; b.dispatchEvent(new Event('scroll')); });
+      await page.click('#next');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value.startsWith('Then'));
+      await page.reload(); await page.waitForSelector('html[data-ready]');
+      await page.goto(URL + '#/'); await page.click('.card'); await page.click('.chapter-link >> nth=0');
+      await page.waitForFunction(() => { const b = document.querySelector('#ch-body'); return b && b.scrollTop > 800 && b.selectionStart === 2000; });
+      // the goals and today's words were saved
+      const st = await page.evaluate(() => InaraTest.state());
+      assert.strictEqual(st.stories[0].chapterGoal, 1500); assert.strictEqual(st.settings.dailyGoal, soFar + 5);
+      assert.ok(st.settings.today.words >= soFar + 6, soFar + ' ' + JSON.stringify(st.settings.today));
+      await noSideScroll(page);
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
     // ---- storage trouble never loses her writing (review 2026-12-02)
     {
       const faults = () => {

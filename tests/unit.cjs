@@ -179,4 +179,55 @@ t('ids are unique', () => {
   assert.strictEqual(seen.size, 5000);
 });
 
+t('words written today: net change per day, goal reached once', () => {
+  const st = C.defaults();
+  st.settings.dailyGoal = 100;
+  assert.deepStrictEqual(C.countWords(st, '2026-12-02', 60), { words: 60, goal: 100, reached: false });
+  assert.strictEqual(C.countWords(st, '2026-12-02', 45).reached, true);
+  assert.strictEqual(C.countWords(st, '2026-12-02', 5).reached, false); // only the moment it is reached
+  assert.strictEqual(C.countWords(st, '2026-12-02', -500).words, 0); // never below 0
+  assert.strictEqual(C.countWords(st, '2026-12-03', 3).words, 3); // a new day starts at 0
+  assert.strictEqual(C.wordsToday(st, '2026-12-03'), 3);
+  assert.strictEqual(C.wordsToday(st, '2026-12-04'), 0);
+  const back = C.validate(JSON.parse(JSON.stringify(st)));
+  assert.strictEqual(back.settings.dailyGoal, 100);
+  assert.deepStrictEqual(back.settings.today, { day: '2026-12-03', words: 3 });
+  assert.strictEqual(C.goalNumber('1,500 words'), 1500);
+  assert.strictEqual(C.goalNumber('-3'), 3);
+  assert.strictEqual(C.goalNumber('abc'), 0);
+  assert.strictEqual(C.goalNumber(9e9), 100000);
+  // older saves (no goals) still load, with goals off
+  const old = C.validate({ stories: [{ id: 's1', title: 'Old', chapters: [{ id: 'c1', body: 'x' }] }], settings: { theme: 'dark' } });
+  assert.strictEqual(old.stories[0].chapterGoal, 0);
+  assert.strictEqual(old.settings.dailyGoal, undefined);
+  assert.strictEqual(C.validate({ stories: [], settings: { today: { day: 'yesterday', words: 5 } } }).settings.today, undefined);
+});
+
+t('find & replace within a story, with undo', () => {
+  const st = C.defaults(), s = C.addStory(st, 'S');
+  C.updateChapter(s, s.chapters[0].id, { body: 'Anna met anna. Annabelle waved. (Anna?)' });
+  const c2 = C.addChapter(s, 'Two'); C.updateChapter(s, c2.id, { body: 'No one here.' });
+  const c3 = C.addChapter(s, 'Three'); C.updateChapter(s, c3.id, { body: 'Anna 😊 Anna' });
+  assert.strictEqual(C.findInStory(s, 'anna').length, 6); // any case, inside words too
+  assert.strictEqual(C.findInStory(s, 'Anna', { matchCase: true }).length, 5);
+  const whole = C.findInStory(s, 'anna', { wholeWord: true });
+  assert.strictEqual(whole.length, 5);
+  assert.deepStrictEqual(whole.slice(0, 2).map(f => [f.at, f.len]), [[0, 4], [9, 4]]);
+  assert.deepStrictEqual(C.findInText('Anna 😊 Anna', 'anna', { wholeWord: true }).map(f => f.at), [0, 8]);
+  assert.deepStrictEqual(C.findInStory(s, ''), []);
+  assert.strictEqual(C.findInStory(s, '(Anna?)').length, 1); // special characters are plain text
+  const before = s.chapters.map(c => c.body);
+  const r = C.replaceInStory(s, 'anna', 'Ana', { wholeWord: true });
+  assert.strictEqual(r.count, 5); assert.strictEqual(r.chapters, 2);
+  assert.strictEqual(s.chapters[0].body, 'Ana met Ana. Annabelle waved. (Ana?)');
+  assert.strictEqual(s.chapters[2].body, 'Ana 😊 Ana');
+  assert.strictEqual(C.replaceInStory(s, 'x', '$&$1', {}).count, 0);
+  C.replaceInStory(s, 'Ana met', '$& $1 $$', {}); // replacement text is taken literally
+  assert.ok(s.chapters[0].body.startsWith('$& $1 $$ Ana.'));
+  C.replaceUndo(s, C.replaceInStory(s, 'zzz', 'y').undo);
+  assert.strictEqual(C.replaceUndo(s, r.undo), 2);
+  assert.strictEqual(s.chapters[1].body, before[1]);
+  assert.strictEqual(s.chapters[2].body, before[2]);
+});
+
 console.log('unit: ' + n + ' tests passed');

@@ -53,7 +53,7 @@
     now = now || new Date();
     var s = {
       id: newId('s', now), title: String(title || '').trim().slice(0, 200) || 'Untitled story',
-      blurb: '', genre: '', plot: '', created: iso(now), updated: iso(now),
+      blurb: '', genre: '', plot: '', chapterGoal: 0, created: iso(now), updated: iso(now),
       chapters: [], characters: [], trash: []
     };
     state.stories.unshift(s);
@@ -284,6 +284,67 @@
     return b + ext;
   }
 
+  // ---------------------------------------------------------------- writing goals
+  /* Words written today: the net change of words while she writes (deleting counts down, never below 0). */
+  function countWords(state, dayStr, delta) {
+    var st = state.settings, t = st.today && st.today.day === dayStr ? st.today : { day: dayStr, words: 0 };
+    var before = t.words;
+    t.words = Math.max(0, t.words + (Number(delta) || 0));
+    st.today = t;
+    var goal = st.dailyGoal || 0;
+    return { words: t.words, goal: goal, reached: goal > 0 && before < goal && t.words >= goal };
+  }
+  function wordsToday(state, dayStr) { var t = state.settings.today; return t && t.day === dayStr ? t.words : 0; }
+  function goalNumber(v) { v = Math.round(Number(String(v == null ? '' : v).replace(/[^0-9]/g, ''))); return isNaN(v) ? 0 : Math.max(0, Math.min(100000, v)); }
+
+  // ---------------------------------------------------------------- find & replace (within one story)
+  function escRe(t) { return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+  /* The search as a RegExp ('g'), or null for an empty search. opts: { matchCase, wholeWord } */
+  function findRe(query, opts) {
+    query = String(query || ''); opts = opts || {};
+    if (!query) return null;
+    var src = escRe(query);
+    if (opts.wholeWord) src = '(^|[^0-9A-Za-zÀ-￿_])(' + src + ')(?=$|[^0-9A-Za-zÀ-￿_])';
+    else src = '()(' + src + ')';
+    return new RegExp(src, 'g' + (opts.matchCase ? '' : 'i'));
+  }
+  /* Every match: [{ cid, at, len }] in chapter order (title matches are not included: titles are short and visible). */
+  function findInText(text, query, opts) {
+    var re = findRe(query, opts), out = [], m;
+    if (!re) return out;
+    text = String(text || '');
+    while ((m = re.exec(text))) {
+      out.push({ at: m.index + m[1].length, len: m[2].length });
+      if (m[0].length === 0) re.lastIndex++;
+    }
+    return out;
+  }
+  function findInStory(s, query, opts) {
+    var out = [];
+    s.chapters.forEach(function (c) { findInText(c.body, query, opts).forEach(function (f) { out.push({ cid: c.id, at: f.at, len: f.len }); }); });
+    return out;
+  }
+  /* Replaces every match in the story's chapters. Returns { count, chapters, undo } where undo is what replaceUndo
+     needs to put the old text back. */
+  function replaceInStory(s, query, replacement, opts, now) {
+    var re = findRe(query, opts), undo = [], count = 0;
+    if (!re) return { count: 0, chapters: 0, undo: undo };
+    replacement = String(replacement == null ? '' : replacement);
+    s.chapters.forEach(function (c) {
+      var n = 0;
+      var body = c.body.replace(re, function (all, pre) { n++; return pre + replacement; });
+      if (n) { undo.push({ cid: c.id, body: c.body }); c.body = body; c.updated = iso(now); count += n; }
+    });
+    if (count) touch(s, now);
+    return { count: count, chapters: undo.length, undo: undo };
+  }
+  function replaceUndo(s, undo, now) {
+    var n = 0;
+    (undo || []).forEach(function (u) { var c = findChapter(s, u.cid); if (c) { c.body = u.body; c.updated = iso(now); n++; } });
+    if (n) touch(s, now);
+    return n;
+  }
+
   // ---------------------------------------------------------------- loading
   function cleanChapter(c) {
     if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !c.id) return null;
@@ -304,7 +365,7 @@
   function cleanStory(s) {
     if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id) return null;
     var o = { id: s.id.slice(0, 60), title: str(s.title, 200) || 'Untitled story', blurb: str(s.blurb), genre: str(s.genre, 120),
-      plot: str(s.plot), created: isDate(s.created) ? s.created : iso(), updated: isDate(s.updated) ? s.updated : iso(),
+      plot: str(s.plot), chapterGoal: goalNumber(s.chapterGoal), created: isDate(s.created) ? s.created : iso(), updated: isDate(s.updated) ? s.updated : iso(),
       chapters: [], characters: [], trash: [] };
     var seen = {};
     (Array.isArray(s.chapters) ? s.chapters : []).forEach(function (c) { c = cleanChapter(c); if (c && !seen[c.id]) { seen[c.id] = 1; o.chapters.push(c); } });
@@ -345,6 +406,8 @@
     if (st.font === 'sans' || st.font === 'serif') d.settings.font = st.font;
     if (isDate(st.syncedAt)) d.settings.syncedAt = st.syncedAt;
     if (isDate(st.changedAt)) d.settings.changedAt = st.changedAt;
+    if (goalNumber(st.dailyGoal)) d.settings.dailyGoal = goalNumber(st.dailyGoal);
+    if (st.today && typeof st.today === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(st.today.day)) d.settings.today = { day: st.today.day, words: goalNumber(st.today.words) };
     return d;
   }
   /* Reads saved text; anything unreadable gives an empty library plus a flag (the screen offers the backups). */
@@ -373,6 +436,8 @@
 
   var api = {
     VERSION: VERSION, ROLES: ROLES, NOTE_TAGS: NOTE_TAGS, STATUSES: STATUSES, TRASH_DAYS: TRASH_DAYS,
+    countWords: countWords, wordsToday: wordsToday, goalNumber: goalNumber, findInText: findInText, findInStory: findInStory,
+    replaceInStory: replaceInStory, replaceUndo: replaceUndo,
     defaults: defaults, newId: newId, wordCount: wordCount, storyWords: storyWords,
     findStory: findStory, addStory: addStory, deleteStory: deleteStory, restoreStory: restoreStory, purgeOld: purgeOld, sortedStories: sortedStories,
     chapterIndex: chapterIndex, findChapter: findChapter, chapterLabel: chapterLabel, addChapter: addChapter, moveChapter: moveChapter,

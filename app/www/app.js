@@ -273,7 +273,7 @@
     if ($('#nudge-backup')) $('#nudge-backup').onclick = backup;
     if ($('#carry-on')) $('#carry-on').onclick = function () {
       ask('Carry on without your saved stories?', 'The version that couldn’t be opened stays in Settings › Earlier copies.', [
-        { label: 'Carry on', danger: true, fn: function () { changed(); saveNow().then(function () { loadProblem = false; renderLibrary(); }); } }, { label: 'Cancel' }]);
+        { label: 'Carry on', danger: true, fn: function () { changed(); saveNow().then(function (err) { if (err) return; loadProblem = false; renderLibrary(); }); } }, { label: 'Cancel' }]);
     };
     $('#new-story').onclick = function () {
       promptText('New story', 'Title', '', 'Start writing', function (title) {
@@ -432,36 +432,212 @@
     var nb = C.neighbours(s, cid);
     var opts = s.chapters.map(function (x, i) { return '<option value="' + x.id + '"' + (x.id === cid ? ' selected' : '') + '>' + (i + 1) + '. ' + esc(x.title.trim() || 'Chapter ' + (i + 1)) + '</option>'; }).join('');
     var inCh = C.charactersIn(s, cid);
-    view.innerHTML = '<div class="editor">' +
+    view.innerHTML = '<div class="editor' + (focusMode ? ' focus' : '') + '">' +
       '<header class="top"><a class="icon" href="#/s/' + s.id + '" aria-label="Back to chapters">←</a>' +
       '<select id="jump" class="jump" aria-label="Go to chapter">' + opts + '</select>' +
       '<button type="button" class="icon" id="cast" aria-label="Characters in this chapter" title="Characters in this chapter">☺' + (inCh.length ? '<span class="badge">' + inCh.length + '</span>' : '') + '</button>' +
+      '<button type="button" class="icon" id="tools" aria-label="Writing tools" title="Find, focus mode, goals">⋯</button>' +
       '<a class="icon" href="#/notes" aria-label="Notes for autopilot" title="Notes for autopilot">✎</a></header>' +
+      '<button type="button" class="unfocus" id="unfocus" aria-label="Leave focus mode">Done</button>' +
       '<input id="ch-title" class="ch-title" type="text" maxlength="200" placeholder="Chapter ' + (nb.index + 1) + '" value="' + esc(c.title) + '" aria-label="Chapter title">' +
       '<textarea id="ch-body" class="ch-body" placeholder="Start writing…" aria-label="Chapter text" spellcheck="true" autocapitalize="sentences"></textarea>' +
       '<footer class="bottom">' +
       '<button type="button" class="btn small" id="prev"' + (nb.prev ? '' : ' disabled') + ' aria-label="Previous chapter">‹ Prev</button>' +
-      '<span class="grow center meta"><span id="wc">' + fmtWords(C.wordCount(c.body)) + '</span> · ' + savedSpan() + '</span>' +
+      '<span class="grow center meta"><span id="wc">' + wcText(s, C.wordCount(c.body)) + '</span> · ' + savedSpan() + '</span>' +
       (nb.next ? '<button type="button" class="btn small" id="next" aria-label="Next chapter">Next ›</button>'
                : '<button type="button" class="btn small primary" id="next-new">+ New chapter</button>') +
       '</footer></div>';
     var body = $('#ch-body'), title = $('#ch-title');
     body.value = c.body;
-    var wcTimer = null;
+    var wcTimer = null, lastCount = C.wordCount(c.body);
+    // words written today (and the daily goal), counted a moment after typing stops and when she leaves the chapter
+    function count() {
+      clearTimeout(wcTimer); wcTimer = null;
+      var now = C.wordCount(body.value), r = C.countWords(state, S.day(Date.now()), now - lastCount);
+      lastCount = now;
+      var w = $('#wc'); if (w) w.textContent = wcText(s, now);
+      if (r.reached) toast('Daily goal reached: ' + fmtWords(r.words) + ' today');
+    }
+    function remember() { rememberPos(cid, body); }
+    leaveEditor = function () { if (wcTimer) count(); remember(); leaveEditor = null; };
     body.addEventListener('input', function () {
       C.updateChapter(s, cid, { body: body.value });
       changed();
       clearTimeout(wcTimer);
-      wcTimer = setTimeout(function () { var w = $('#wc'); if (w) w.textContent = fmtWords(C.wordCount(body.value)); }, 300);
+      wcTimer = setTimeout(count, 300);
     });
+    var posTimer = null;
+    function later() { clearTimeout(posTimer); posTimer = setTimeout(remember, 400); }
+    body.addEventListener('scroll', later);
+    body.addEventListener('keyup', later);
+    body.addEventListener('blur', remember);
     title.addEventListener('input', function () { C.updateChapter(s, cid, { title: title.value }); changed(); });
     $('#jump').onchange = function () { go('#/s/' + s.id + '/c/' + this.value); };
     if (nb.prev) $('#prev').onclick = function () { go('#/s/' + s.id + '/c/' + nb.prev.id); };
     if (nb.next) $('#next').onclick = function () { go('#/s/' + s.id + '/c/' + nb.next.id); };
     else $('#next-new').onclick = function () { var n = C.addChapter(s, ''); changed(); go('#/s/' + s.id + '/c/' + n.id); };
     $('#cast').onclick = function () { castSheet(s, cid); };
+    $('#tools').onclick = function () { toolsSheet(s, cid); };
+    $('#unfocus').onclick = function () { setFocus(false); };
     if (window.InaraFitEditor) window.InaraFitEditor();
+    var f = findNext; findNext = null;
+    if (f && selectMatch(body, f, 0)) return;
     if (!c.body) setTimeout(function () { body.focus(); }, 60);
+    else restorePos(cid, body);
+  }
+  function wcText(s, n) { return s.chapterGoal ? n.toLocaleString('en') + ' / ' + fmtWords(s.chapterGoal) : fmtWords(n); }
+
+  // where she was in each chapter (cursor + scroll), kept on this phone only
+  var POS_KEY = 'inara.pos', posMap = null, leaveEditor = null;
+  function positions() {
+    if (posMap) return posMap;
+    try { posMap = JSON.parse(localStorage.getItem(POS_KEY) || '{}') || {}; } catch (e) { posMap = {}; }
+    if (typeof posMap !== 'object' || Array.isArray(posMap)) posMap = {};
+    return posMap;
+  }
+  function rememberPos(cid, body) {
+    if (!body || !body.isConnected) return;
+    var m = positions();
+    delete m[cid];
+    m[cid] = { c: body.selectionStart || 0, y: Math.round(body.scrollTop) || 0 };
+    var ks = Object.keys(m); if (ks.length > 300) ks.slice(0, ks.length - 300).forEach(function (k) { delete m[k]; });
+    try { localStorage.setItem(POS_KEY, JSON.stringify(m)); } catch (e) { /* private mode / full: only for this visit */ }
+  }
+  function restorePos(cid, body) {
+    var p = positions()[cid]; if (!p) return;
+    var c = Math.min(p.c || 0, body.value.length);
+    try { body.setSelectionRange(c, c); } catch (e) { /* not focusable yet */ }
+    requestAnimationFrame(function () { body.scrollTop = p.y || 0; });
+  }
+
+  // focus mode: only the text (the bars come back with Done)
+  var focusMode = false;
+  try { focusMode = localStorage.getItem('inara.focus') === '1'; } catch (e) { /* private mode */ }
+  function setFocus(on) {
+    focusMode = !!on;
+    try { localStorage.setItem('inara.focus', focusMode ? '1' : '0'); } catch (e) { /* private mode */ }
+    var ed = $('.editor'); if (ed) ed.classList.toggle('focus', focusMode);
+    if (window.InaraFitEditor) window.InaraFitEditor();
+  }
+
+  // ---------------------------------------------------------------- writing tools: find & replace, focus, goals
+  var lastFind = null, findNext = null;
+  /* Selects the next match after `from` in the textarea (wrapping to the start); false if there is none. */
+  function selectMatch(body, f, from) {
+    var all = C.findInText(body.value, f.q, f.opts);
+    if (!all.length) return false;
+    var m = all.filter(function (x) { return x.at >= from; })[0] || all[0];
+    setTimeout(function () {
+      body.focus();
+      try { body.setSelectionRange(m.at, m.at + m.len); } catch (e) { /* old */ }
+      scrollToSelection(body, m.at);
+    }, 60);
+    return true;
+  }
+  // a textarea doesn't scroll to a selection by itself everywhere: measure the line with a hidden copy
+  function scrollToSelection(body, at) {
+    var mirror = document.createElement('div'), cs = getComputedStyle(body);
+    ['fontFamily', 'fontSize', 'lineHeight', 'paddingLeft', 'paddingRight', 'letterSpacing', 'wordSpacing'].forEach(function (k) { mirror.style[k] = cs[k]; });
+    mirror.style.cssText += ';position:absolute;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;width:' + body.clientWidth + 'px';
+    mirror.textContent = body.value.slice(0, at) + '\u200b';
+    document.body.appendChild(mirror);
+    var y = mirror.scrollHeight;
+    mirror.remove();
+    body.scrollTop = Math.max(0, y - body.clientHeight / 3);
+  }
+  function toolsSheet(s, cid) {
+    var today = C.wordsToday(state, S.day(Date.now())), goal = state.settings.dailyGoal || 0;
+    openSheet('<h2>Writing tools</h2>' +
+      '<p class="meta">Today: ' + fmtWords(today) + (goal ? ' of ' + goal.toLocaleString('en') + (today >= goal ? ' ✓' : '') : '') + '</p>' +
+      '<div class="row-buttons">' +
+      '<button type="button" class="btn" id="t-find">Find & replace</button>' +
+      (lastFind ? '<button type="button" class="btn" id="t-next">Next “' + esc(lastFind.q.slice(0, 20)) + '”</button>' : '') +
+      '<button type="button" class="btn" id="t-focus">' + (focusMode ? 'Leave focus mode' : 'Focus mode') + '</button></div>' +
+      '<label class="field"><span>Words per chapter in this story (goal)</span><input id="t-cgoal" type="text" inputmode="numeric" placeholder="No goal" value="' + (s.chapterGoal || '') + '"></label>' +
+      '<label class="field"><span>Words per day (goal)</span><input id="t-dgoal" type="text" inputmode="numeric" placeholder="No goal" value="' + (goal || '') + '"></label>' +
+      '<div class="row-buttons"><button type="button" class="btn primary" id="t-done">Done</button></div>',
+    function (p) {
+      function goals() {
+        var cg = C.goalNumber($('#t-cgoal', p).value), dg = C.goalNumber($('#t-dgoal', p).value);
+        if (cg !== (s.chapterGoal || 0) || dg !== (state.settings.dailyGoal || 0)) {
+          s.chapterGoal = cg;
+          if (dg) state.settings.dailyGoal = dg; else delete state.settings.dailyGoal;
+          changed();
+          var w = $('#wc'), b = $('#ch-body'); if (w && b) w.textContent = wcText(s, C.wordCount(b.value));
+        }
+      }
+      $('#t-done', p).onclick = function () { goals(); closeSheet(); };
+      $('#t-find', p).onclick = function () { goals(); findSheet(s, cid); };
+      $('#t-focus', p).onclick = function () { goals(); closeSheet(); setFocus(!focusMode); };
+      if ($('#t-next', p)) $('#t-next', p).onclick = function () { goals(); closeSheet(); findAgain(s, cid); };
+    });
+  }
+  function findAgain(s, cid) {
+    var body = $('#ch-body'), f = lastFind;
+    var here = C.findInText(body.value, f.q, f.opts), from = body.selectionEnd || 0;
+    if (here.some(function (x) { return x.at >= from && x.at !== body.selectionStart; })) { selectMatch(body, f, from); return; }
+    // nothing further in this chapter: the next chapter that has it (wrapping around)
+    var i = C.chapterIndex(s, cid), n = s.chapters.length;
+    for (var k = 1; k <= n; k++) {
+      var c = s.chapters[(i + k) % n];
+      if (C.findInText(c.body, f.q, f.opts).length) {
+        if (c.id === cid) { selectMatch(body, f, 0); return; }
+        findNext = f; go('#/s/' + s.id + '/c/' + c.id); return;
+      }
+    }
+    toast('“' + f.q + '” isn’t in this story any more');
+  }
+  function findSheet(s, cid) {
+    var f = lastFind || { q: '', r: '', opts: {} };
+    openSheet('<h2>Find in this story</h2>' +
+      '<label class="field"><span>Find</span><input id="fr-find" type="text" autofocus autocapitalize="off" autocomplete="off" value="' + esc(f.q) + '"></label>' +
+      '<label class="field"><span>Replace with</span><input id="fr-repl" type="text" autocapitalize="off" autocomplete="off" value="' + esc(f.r || '') + '"></label>' +
+      '<label class="check"><input type="checkbox" id="fr-case"' + (f.opts.matchCase ? ' checked' : '') + '> Match capitals</label>' +
+      '<label class="check"><input type="checkbox" id="fr-word"' + (f.opts.wholeWord ? ' checked' : '') + '> Whole words only</label>' +
+      '<p class="meta" id="fr-count" aria-live="polite"></p><ul class="rows" id="fr-list"></ul>' +
+      '<div class="row-buttons"><button type="button" class="btn primary" id="fr-all" disabled>Replace all</button><button type="button" class="btn" data-close>Close</button></div>',
+    function (p) {
+      var q = $('#fr-find', p), r = $('#fr-repl', p), mc = $('#fr-case', p), ww = $('#fr-word', p);
+      function cur() { return { q: q.value, r: r.value, opts: { matchCase: mc.checked, wholeWord: ww.checked } }; }
+      function show() {
+        var c = cur(), hits = C.findInStory(s, c.q, c.opts), per = {}, order = [];
+        lastFind = c.q ? c : null;
+        hits.forEach(function (h) { if (!per[h.cid]) { per[h.cid] = 0; order.push(h.cid); } per[h.cid]++; });
+        $('#fr-count', p).textContent = !c.q ? '' : hits.length ? plural(hits.length, 'match', 'matches') + ' in ' + plural(order.length, 'chapter') : 'Not found in this story';
+        $('#fr-list', p).innerHTML = order.slice(0, 50).map(function (id) {
+          var ch = C.findChapter(s, id);
+          return '<li class="row"><button type="button" class="linkish grow" data-go="' + id + '"><span class="grow">' + esc(C.chapterLabel(s, ch)) + '</span><span class="meta">' + per[id] + '</span></button></li>';
+        }).join('');
+        $('#fr-all', p).disabled = !hits.length;
+        $all('[data-go]', p).forEach(function (b) {
+          b.onclick = function () {
+            var id = b.getAttribute('data-go');
+            findNext = cur(); closeSheet();
+            if (id === cid && $('#ch-body')) { var f2 = findNext; findNext = null; selectMatch($('#ch-body'), f2, 0); }
+            else go('#/s/' + s.id + '/c/' + id);
+          };
+        });
+        return { hits: hits.length, chapters: order.length };
+      }
+      [q, r].forEach(function (el) { el.addEventListener('input', show); });
+      [mc, ww].forEach(function (el) { el.addEventListener('change', show); });
+      $('#fr-all', p).onclick = function () {
+        var c = cur(), n = show();
+        if (!n.hits) return;
+        ask('Replace ' + plural(n.hits, 'match', 'matches') + '?', '“' + c.q + '” becomes “' + c.r + '” in ' + plural(n.chapters, 'chapter') + '. You can undo it right after.', [
+          { label: 'Replace all', primary: true, fn: function () {
+            if (leaveEditor) leaveEditor();
+            var res = C.replaceInStory(s, c.q, c.r, c.opts);
+            changed(); route();
+            toast('Replaced ' + plural(res.count, 'match', 'matches'), 'Undo', function () {
+              if (leaveEditor) leaveEditor();
+              C.replaceUndo(s, res.undo); changed(); route(); toast('Put back');
+            });
+          } },
+          { label: 'Cancel' }]);
+      };
+      show();
+    });
   }
 
   function castSheet(s, cid) {
@@ -780,6 +956,7 @@
   // ---------------------------------------------------------------- router
   function route() {
     closeSheet();
+    if (leaveEditor) leaveEditor();
     if (saveTimer) saveNow();
     var h = location.hash || '#/', m;
     if (h !== '#/notes') renderNotes.from = h;
