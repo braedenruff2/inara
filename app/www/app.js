@@ -48,25 +48,54 @@
     loadProblem = !r.ok;
     C.purgeOld(state);
   }
+  /* dirty: there are changes not yet safely stored. A failed save keeps it set, says "Not saved" until a save works,
+     and tries again by itself every few seconds (and whenever she leaves the app). Resolves '' or why it failed. */
+  var dirty = false, saveFailed = false, RETRY_MS = 4000;
   function saveNow() {
     clearTimeout(saveTimer); saveTimer = null;
-    var text = JSON.stringify(state);
-    var before = loadProblem && !keptDamaged ? (keptDamaged = true, S.keepCopy('damaged')) : null;
-    saving = saving.then(function () { return before; }).then(function () { return S.save(text); }).then(function (err) {
-      if (err) toast('Couldn’t save: ' + err);
-      setSaved(!err);
+    var text = JSON.stringify(state), gen = ++saveNow.gen;
+    dirty = false;
+    saving = saving.then(function () {
+      if (!loadProblem || keptDamaged) return '';
+      // the library that couldn't be opened is copied before anything is saved over it; if that copy fails, don't save
+      return S.keepCopy('damaged').then(function (name) {
+        if (/^!ERR /.test(name)) return 'couldn’t keep a copy of the stories that didn’t open (' + name.slice(5) + ')';
+        keptDamaged = true; return '';
+      });
+    }).then(function (err) { return err || S.save(text); }).catch(function (e) { return String(e && e.message || e || 'storage error'); }).then(function (err) {
+      if (gen !== saveNow.gen) return err; // a newer save (with everything in this one) is on its way
+      if (err) {
+        dirty = true;
+        if (!saveFailed) toast('Couldn’t save: ' + err);
+        saveFailed = true;
+        if (!saveTimer) saveTimer = setTimeout(saveNow, RETRY_MS);
+      } else if (saveFailed) { saveFailed = false; if (!dirty) toast('Saved again'); }
+      setSaved();
       return err;
-    }).catch(function (e) { toast('Couldn\u2019t save: ' + (e && e.message || e)); return 'error'; });
+    });
     return saving;
   }
+  saveNow.gen = 0;
   function changed() {
     state.settings.changedAt = new Date().toISOString();
-    setSaved(false);
+    dirty = true;
+    setSaved();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveNow, 600);
   }
-  function setSaved(ok) { var el = $('#saved'); if (el) el.textContent = ok ? 'Saved' : 'Saving…'; }
-  window.InaraSaveNow = function () { if (saveTimer) return saveNow(); return saving; };
+  function savedText() { return saveFailed ? 'Not saved' : dirty || saveTimer ? 'Saving…' : 'Saved'; }
+  function savedSpan() { return '<span id="saved"' + (saveFailed ? ' class="not-saved"' : '') + '>' + savedText() + '</span>'; }
+  function setSaved() {
+    var el = $('#saved'); if (!el) return;
+    el.textContent = savedText();
+    el.classList.toggle('not-saved', saveFailed);
+    // in focus mode the footer is hidden: the Done button says it instead
+    var u = $('#unfocus');
+    if (u) { u.textContent = saveFailed ? 'Not saved' : 'Done'; u.classList.toggle('not-saved', saveFailed); }
+  }
+  /* Saves now if anything is waiting; resolves '' when everything is stored. */
+  window.InaraSaveNow = function () { if (saveTimer || dirty) return saveNow(); return saving; };
+  window.InaraDirty = function () { return dirty || !!saveTimer; };
 
   // ---------------------------------------------------------------- backups (to Google Drive, through the iPhone's share sheet)
   /* A backup is one file with everything: her notes first, then the stories. She sends it with the share sheet to
@@ -95,9 +124,12 @@
     var file = null;
     try { file = new File([text], name, { type: 'application/json' }); } catch (e) { file = null; }
     if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
-      navigator.share({ files: [file], title: 'Inara backup' }).then(sent, function (e) {
+      if (backup.busy) return; // a second tap while the share sheet is opening
+      backup.busy = true;
+      navigator.share({ files: [file], title: 'Inara backup' }).then(function () { backup.busy = false; sent(); }, function (e) {
+        backup.busy = false;
         if (e && e.name === 'AbortError') toast('Not sent');
-        else download(text, name, 'application/json', sent);
+        else { download(text, name, 'application/json'); toast('The share sheet didn’t open, so the backup was saved as a file instead. Not marked as sent.'); }
       });
     } else download(text, name, 'application/json', sent);
   }
@@ -121,6 +153,37 @@
     };
     inp.click();
   }
+  /* A story she already wrote elsewhere (Notes, Wattpad, Word saved as text): a .txt file becomes a new story, split
+     into chapters at lines like "Chapter 3" or "Prologue". */
+  function pickImport() {
+    var inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = '.txt,.md,.text,text/plain,text/markdown';
+    inp.onchange = function () {
+      var f = inp.files && inp.files[0];
+      if (!f) return;
+      if (f.size > 20e6) { toast('That file is too big for one story'); return; }
+      var r = new FileReader();
+      var retried = false;
+      r.onload = function () {
+        var text = String(r.result || '');
+        // Word's "Plain Text" on Windows is often not UTF-8: read it again as Windows text so quotes and accents survive
+        if (!retried && text.indexOf('\uFFFD') >= 0) { retried = true; r.readAsText(f, 'windows-1252'); return; }
+        if (/^\s*[{[]/.test(text) && C.fromBackup(text)) { offerRestore(text, 'that file'); return; }
+        if (/[\u0000-\u0008]/.test(text.slice(0, 2000))) { toast('That doesn’t look like a text file. In Word or Pages, save it as plain text (.txt) first.'); return; }
+        var name = String(f.name || 'Story').replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim().slice(0, 200);
+        var parts = C.splitText(text, name), words = 0;
+        parts.forEach(function (p) { words += C.wordCount(p.body); });
+        promptText('Bring in “' + name + '”', 'Story title', name, 'Add story', function (title) {
+          var st = C.importStory(state, text, title);
+          changed(); go('#/s/' + st.id);
+          toast('Added ' + plural(st.chapters.length, 'chapter') + ' · ' + fmtWords(words));
+        }, { hint: 'Found ' + plural(parts.length, 'chapter') + ' (' + fmtWords(words) + '). Chapters start at lines like “Chapter 3” or “Prologue”.' });
+      };
+      r.onerror = function () { toast('Couldn’t read that file'); };
+      r.readAsText(f);
+    };
+    inp.click();
+  }
   function offerRestore(text, from) {
     var s = C.fromBackup(text);
     if (!s) { toast('That isn’t an Inara backup'); return; }
@@ -128,7 +191,8 @@
     ask('Restore from ' + from + '?', 'It has ' + plural(s.stories.length, 'story', 'stories') + ' (' + fmtWords(words) +
       '). What’s in the app now is replaced, but kept: you can switch back from Settings › Earlier copies.', [
       { label: 'Restore', primary: true, fn: function () {
-        S.keepCopy('before-restore').then(function () {
+        window.InaraSaveNow().then(function (err) { return err ? '!ERR your latest changes aren’t saved (' + err + ')' : S.keepCopy('before-restore'); }).then(function (name) {
+          if (/^!ERR /.test(name)) { toast('Nothing was replaced: a copy of what’s in the app now couldn’t be kept (' + name.slice(5) + ')'); return; }
           var keep = state.settings.syncedAt;
           state = s; state.settings.syncedAt = keep;
           loadProblem = false;
@@ -162,7 +226,7 @@
   }
   function promptText(title, label, value, okLabel, fn, opts) {
     opts = opts || {};
-    openSheet('<h2>' + esc(title) + '</h2><label class="field"><span>' + esc(label) + '</span>' +
+    openSheet('<h2>' + esc(title) + '</h2>' + (opts.hint ? '<p class="hint" id="pt-hint">' + esc(opts.hint) + '</p>' : '') + '<label class="field"><span>' + esc(label) + '</span>' +
       '<input id="pt" type="text" autofocus maxlength="200" value="' + esc(value || '') + '" placeholder="' + esc(opts.placeholder || '') + '"></label>' +
       '<div class="row-buttons"><button type="button" class="btn primary" id="pt-ok">' + esc(okLabel) + '</button><button type="button" class="btn" data-close>Cancel</button></div>',
     function (p) {
@@ -210,8 +274,16 @@
   }
 
   // ---------------------------------------------------------------- library
+  var SORTS = [['recent', 'Last written'], ['title', 'Title'], ['status', 'Status']];
+  function librarySort() { var v = 'recent'; try { v = localStorage.getItem('inara.sort') || 'recent'; } catch (e) { /* private */ } return v; }
+  function sortLibrary(list, how) {
+    var rank = { Ongoing: 0, '': 1, 'On hold': 2, Complete: 3 };
+    if (how === 'title') return list.slice().sort(function (a, b) { return a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }); });
+    if (how === 'status') return list.slice().sort(function (a, b) { return (rank[a.status] || 0) - (rank[b.status] || 0) || (a.updated < b.updated ? 1 : -1); });
+    return list;
+  }
   function renderLibrary() {
-    var list = C.sortedStories(state);
+    var sortBy = librarySort(), list = sortLibrary(C.sortedStories(state), sortBy);
     var html = topbar({}) + '<main class="page">';
     if (loadProblem) html += '<div class="warn"><b>Your saved stories couldn’t be opened.</b> They aren’t deleted: open <a href="#/settings">Settings</a> and restore ' +
       'your last backup from Google Drive, or an earlier copy. Anything you write meanwhile is saved; the unreadable version is kept too.' +
@@ -229,21 +301,25 @@
     if (!list.length) {
       html += '<div class="empty"><p class="big-quote">Every story starts with a blank page.</p><p>Tap <b>New story</b> to begin. You can add chapters, move them around, and keep track of your characters.</p></div>';
     } else {
+      if (list.length > 3) html += '<label class="sort-by"><span>Sort by</span><select id="sort">' + SORTS.map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === sortBy ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></label>';
       html += '<ul class="cards" aria-label="Your stories">' + list.map(function (s) {
         var w = C.storyWords(s);
-        return '<li><a class="card" href="#/s/' + s.id + '"><span class="card-title">' + esc(s.title) + '</span>' +
-          (s.genre ? '<span class="chip">' + esc(s.genre) + '</span>' : '') +
+        return '<li><a class="card' + (s.cover ? ' cover' : '') + '" href="#/s/' + s.id + '"' + (s.cover ? ' style="--cover:' + COVER_HEX[s.cover] + '"' : '') + '><span class="card-title">' + esc(s.title) + '</span>' +
+          (s.genre ? '<span class="chip">' + esc(s.genre) + '</span> ' : '') + (s.status ? '<span class="chip status">' + esc(s.status) + '</span>' : '') +
           '<span class="meta">' + plural(s.chapters.length, 'chapter') + ' · ' + fmtWords(w) + ' · ' + esc(ago(s.updated)) + '</span>' +
           (s.blurb ? '<span class="blurb">' + esc(s.blurb.slice(0, 160)) + '</span>' : '') + '</a></li>';
       }).join('') + '</ul>';
     }
+    html += '<p class="center"><button type="button" class="linkish inline-link" id="import">Bring in a story from a text file</button></p>';
     if (state.deleted.length) html += '<p class="center"><a href="#/deleted">Recently deleted stories (' + state.deleted.length + ')</a></p>';
     html += '</main>';
     view.innerHTML = html;
+    $('#import').onclick = pickImport;
+    if ($('#sort')) $('#sort').onchange = function () { try { localStorage.setItem('inara.sort', this.value); } catch (e) { /* private */ } renderLibrary(); };
     if ($('#nudge-backup')) $('#nudge-backup').onclick = backup;
     if ($('#carry-on')) $('#carry-on').onclick = function () {
       ask('Carry on without your saved stories?', 'The version that couldn’t be opened stays in Settings › Earlier copies.', [
-        { label: 'Carry on', danger: true, fn: function () { changed(); saveNow().then(function () { loadProblem = false; renderLibrary(); }); } }, { label: 'Cancel' }]);
+        { label: 'Carry on', danger: true, fn: function () { changed(); saveNow().then(function (err) { if (err) return; loadProblem = false; renderLibrary(); }); } }, { label: 'Cancel' }]);
     };
     $('#new-story').onclick = function () {
       promptText('New story', 'Title', '', 'Start writing', function (title) {
@@ -283,7 +359,7 @@
         '<span class="handle" aria-hidden="true" title="Drag to move">≡</span>' +
         '<a class="grow chapter-link" href="#/s/' + s.id + '/c/' + c.id + '"><span class="num">' + (i + 1) + '</span>' +
         '<span class="ttl">' + esc(c.title.trim() || 'Chapter ' + (i + 1)) + '</span>' +
-        '<span class="meta">' + fmtWords(w) + (c.status === 'Done' ? ' · <span class="done">Done</span>' : '') + '</span></a>' +
+        '<span class="meta">' + fmtWords(w) + (c.status === 'Done' ? ' · <span class="done">Done</span>' : '') + (c.notes && c.notes.trim() ? ' · notes' : '') + '</span></a>' +
         '<button type="button" class="icon more" data-more="' + c.id + '" aria-label="More for ' + esc(C.chapterLabel(s, c)) + '">⋯</button></li>';
     }).join('') + '</ol>';
     html += '<p class="center meta">' + fmtWords(C.storyWords(s)) + ' in all · drag ≡ to move a chapter</p>';
@@ -308,6 +384,9 @@
       '<button type="button" class="btn" id="m-down"' + (i === n - 1 ? ' disabled' : '') + '>Move down</button>' +
       '<label class="field inline"><span>Move to place</span><select id="m-to">' + opts + '</select></label>' +
       '<button type="button" class="btn" id="m-after">New chapter after this one</button>' +
+      '<button type="button" class="btn" id="m-notes">Chapter notes' + (c.notes && c.notes.trim() ? ' ✓' : '') + '</button>' +
+      '<button type="button" class="btn" id="m-dup">Duplicate</button>' +
+      '<button type="button" class="btn" id="m-merge"' + (i === n - 1 ? ' disabled' : '') + '>Join with the next chapter</button>' +
       '<button type="button" class="btn" id="m-status">' + (c.status === 'Done' ? 'Mark as draft' : 'Mark as done') + '</button>' +
       '<button type="button" class="btn danger" id="m-del">Delete chapter</button>' +
       '</div><div class="row-buttons"><button type="button" class="btn" data-close>Close</button></div>',
@@ -322,12 +401,43 @@
       $('#m-down', p).onclick = function () { move(i + 1); };
       $('#m-to', p).onchange = function () { move(+this.value); };
       $('#m-after', p).onclick = function () { closeSheet(); var nc = C.addChapter(s, '', cid); changed(); go('#/s/' + s.id + '/c/' + nc.id); };
+      $('#m-notes', p).onclick = function () { chapterNotes(s, cid, function () { renderChapters(s); }); };
+      $('#m-dup', p).onclick = function () { closeSheet(); var d = C.duplicateChapter(s, cid); changed(); renderChapters(s); toast('Copy added as chapter ' + (C.chapterIndex(s, d.id) + 1)); };
+      $('#m-merge', p).onclick = function () { closeSheet(); joinNext(s, cid); };
       $('#m-status', p).onclick = function () { closeSheet(); C.updateChapter(s, cid, { status: c.status === 'Done' ? 'Draft' : 'Done' }); changed(); renderChapters(s); };
       $('#m-del', p).onclick = function () {
         closeSheet();
         C.deleteChapter(s, cid); changed(); renderChapters(s);
         toast('Chapter deleted', 'Undo', function () { C.restoreFromTrash(s, cid); changed(); route(); });
       };
+    });
+  }
+
+  function joinNext(s, cid) {
+    var next = s.chapters[C.chapterIndex(s, cid) + 1]; if (!next) return;
+    var c = C.findChapter(s, cid);
+    ask('Join “' + C.chapterLabel(s, next) + '” onto “' + C.chapterLabel(s, c) + '”?', 'Its text is added to the end of this chapter, and the empty chapter goes to Deleted chapters. You can undo it right after.', [
+      { label: 'Join', primary: true, fn: function () {
+        if (leaveEditor) leaveEditor();
+        var u = C.mergeWithNext(s, cid); if (!u) return;
+        changed(); route();
+        toast('Chapters joined', 'Undo', function () {
+          if (leaveEditor) leaveEditor();
+          if (!C.unmerge(s, u)) { toast('Not undone: you’ve written in that chapter since'); return; }
+          changed(); route();
+        });
+      } }, { label: 'Cancel' }]);
+  }
+  /* Private notes for one chapter (what to fix, ideas for it): not part of the story text. */
+  function chapterNotes(s, cid, after) {
+    var c = C.findChapter(s, cid);
+    openSheet('<h2>Notes for ' + esc(C.chapterLabel(s, c)) + '</h2><p class="hint">Only for you: not part of the story text.</p>' +
+      '<label class="field"><span>Notes</span><textarea id="cn-text" rows="8" autofocus placeholder="What to fix, ideas, things to remember for this chapter…">' + esc(c.notes || '') + '</textarea></label>' +
+      '<div class="row-buttons"><button type="button" class="btn primary" id="cn-done">Done</button></div>',
+    function (p) {
+      var t = $('#cn-text', p);
+      t.addEventListener('input', function () { C.updateChapter(s, cid, { notes: t.value }); changed(); });
+      $('#cn-done', p).onclick = function () { closeSheet(); if (after) after(); };
     });
   }
 
@@ -402,36 +512,231 @@
     var nb = C.neighbours(s, cid);
     var opts = s.chapters.map(function (x, i) { return '<option value="' + x.id + '"' + (x.id === cid ? ' selected' : '') + '>' + (i + 1) + '. ' + esc(x.title.trim() || 'Chapter ' + (i + 1)) + '</option>'; }).join('');
     var inCh = C.charactersIn(s, cid);
-    view.innerHTML = '<div class="editor">' +
+    view.innerHTML = '<div class="editor' + (focusMode ? ' focus' : '') + '">' +
       '<header class="top"><a class="icon" href="#/s/' + s.id + '" aria-label="Back to chapters">←</a>' +
       '<select id="jump" class="jump" aria-label="Go to chapter">' + opts + '</select>' +
       '<button type="button" class="icon" id="cast" aria-label="Characters in this chapter" title="Characters in this chapter">☺' + (inCh.length ? '<span class="badge">' + inCh.length + '</span>' : '') + '</button>' +
+      '<button type="button" class="icon" id="tools" aria-label="Writing tools" title="Find, focus mode, goals">⋯</button>' +
       '<a class="icon" href="#/notes" aria-label="Notes for autopilot" title="Notes for autopilot">✎</a></header>' +
+      '<button type="button" class="unfocus' + (saveFailed ? ' not-saved' : '') + '" id="unfocus" aria-label="Leave focus mode">' + (saveFailed ? 'Not saved' : 'Done') + '</button>' +
       '<input id="ch-title" class="ch-title" type="text" maxlength="200" placeholder="Chapter ' + (nb.index + 1) + '" value="' + esc(c.title) + '" aria-label="Chapter title">' +
       '<textarea id="ch-body" class="ch-body" placeholder="Start writing…" aria-label="Chapter text" spellcheck="true" autocapitalize="sentences"></textarea>' +
       '<footer class="bottom">' +
       '<button type="button" class="btn small" id="prev"' + (nb.prev ? '' : ' disabled') + ' aria-label="Previous chapter">‹ Prev</button>' +
-      '<span class="grow center meta"><span id="wc">' + fmtWords(C.wordCount(c.body)) + '</span> · <span id="saved">Saved</span></span>' +
+      '<span class="grow center meta"><span id="wc">' + wcText(s, C.wordCount(c.body)) + '</span> · ' + savedSpan() + '</span>' +
       (nb.next ? '<button type="button" class="btn small" id="next" aria-label="Next chapter">Next ›</button>'
                : '<button type="button" class="btn small primary" id="next-new">+ New chapter</button>') +
       '</footer></div>';
     var body = $('#ch-body'), title = $('#ch-title');
     body.value = c.body;
-    var wcTimer = null;
+    var wcTimer = null, lastCount = C.wordCount(c.body);
+    // words written today (and the daily goal), counted a moment after typing stops and when she leaves the chapter
+    function count() {
+      clearTimeout(wcTimer); wcTimer = null;
+      var now = C.wordCount(body.value), r = C.countWords(state, S.day(Date.now()), now - lastCount);
+      lastCount = now;
+      var w = $('#wc'); if (w) w.textContent = wcText(s, now);
+      if (r.reached) toast('Daily goal reached: ' + fmtWords(r.words) + ' today');
+    }
+    function remember() { rememberPos(cid, body); }
+    leaveEditor = function () { if (wcTimer) count(); remember(); leaveEditor = null; };
     body.addEventListener('input', function () {
       C.updateChapter(s, cid, { body: body.value });
       changed();
       clearTimeout(wcTimer);
-      wcTimer = setTimeout(function () { var w = $('#wc'); if (w) w.textContent = fmtWords(C.wordCount(body.value)); }, 300);
+      wcTimer = setTimeout(count, 300);
     });
+    var posTimer = null;
+    function later() { clearTimeout(posTimer); posTimer = setTimeout(remember, 400); }
+    body.addEventListener('scroll', later);
+    body.addEventListener('keyup', later);
+    body.addEventListener('blur', remember);
     title.addEventListener('input', function () { C.updateChapter(s, cid, { title: title.value }); changed(); });
     $('#jump').onchange = function () { go('#/s/' + s.id + '/c/' + this.value); };
     if (nb.prev) $('#prev').onclick = function () { go('#/s/' + s.id + '/c/' + nb.prev.id); };
     if (nb.next) $('#next').onclick = function () { go('#/s/' + s.id + '/c/' + nb.next.id); };
     else $('#next-new').onclick = function () { var n = C.addChapter(s, ''); changed(); go('#/s/' + s.id + '/c/' + n.id); };
     $('#cast').onclick = function () { castSheet(s, cid); };
+    $('#tools').onclick = function () { toolsSheet(s, cid); };
+    $('#unfocus').onclick = function () { setFocus(false); };
     if (window.InaraFitEditor) window.InaraFitEditor();
+    var f = findNext; findNext = null;
+    if (f && selectMatch(body, f, 0)) return;
     if (!c.body) setTimeout(function () { body.focus(); }, 60);
+    else restorePos(cid, body);
+  }
+  function wcText(s, n) { return s.chapterGoal ? n.toLocaleString('en') + ' / ' + fmtWords(s.chapterGoal) : fmtWords(n); }
+
+  // where she was in each chapter (cursor + scroll), kept on this phone only
+  var POS_KEY = 'inara.pos', posMap = null, leaveEditor = null;
+  function positions() {
+    if (posMap) return posMap;
+    try { posMap = JSON.parse(localStorage.getItem(POS_KEY) || '{}') || {}; } catch (e) { posMap = {}; }
+    if (typeof posMap !== 'object' || Array.isArray(posMap)) posMap = {};
+    return posMap;
+  }
+  function rememberPos(cid, body) {
+    if (!body || !body.isConnected) return;
+    var m = positions();
+    delete m[cid];
+    m[cid] = { c: body.selectionStart || 0, y: Math.round(body.scrollTop) || 0 };
+    var ks = Object.keys(m); if (ks.length > 300) ks.slice(0, ks.length - 300).forEach(function (k) { delete m[k]; });
+    try { localStorage.setItem(POS_KEY, JSON.stringify(m)); } catch (e) { /* private mode / full: only for this visit */ }
+  }
+  function restorePos(cid, body) {
+    var p = positions()[cid]; if (!p) return;
+    var c = Math.min(p.c || 0, body.value.length);
+    try { body.setSelectionRange(c, c); } catch (e) { /* not focusable yet */ }
+    requestAnimationFrame(function () { body.scrollTop = p.y || 0; });
+  }
+
+  // focus mode: only the text (the bars come back with Done)
+  var focusMode = false;
+  try { focusMode = localStorage.getItem('inara.focus') === '1'; } catch (e) { /* private mode */ }
+  function setFocus(on) {
+    focusMode = !!on;
+    try { localStorage.setItem('inara.focus', focusMode ? '1' : '0'); } catch (e) { /* private mode */ }
+    var ed = $('.editor'); if (ed) ed.classList.toggle('focus', focusMode);
+    if (window.InaraFitEditor) window.InaraFitEditor();
+  }
+
+  // ---------------------------------------------------------------- writing tools: find & replace, focus, goals
+  var lastFind = null, findNext = null;
+  /* Selects the next match after `from` in the textarea (wrapping to the start); false if there is none. */
+  function selectMatch(body, f, from) {
+    var all = C.findInText(body.value, f.q, f.opts);
+    if (!all.length) return false;
+    var m = all.filter(function (x) { return x.at >= from; })[0] || all[0];
+    setTimeout(function () {
+      body.focus();
+      try { body.setSelectionRange(m.at, m.at + m.len); } catch (e) { /* old */ }
+      scrollToSelection(body, m.at);
+    }, 60);
+    return true;
+  }
+  // a textarea doesn't scroll to a selection by itself everywhere: measure the line with a hidden copy
+  function scrollToSelection(body, at) {
+    var mirror = document.createElement('div'), cs = getComputedStyle(body);
+    ['fontFamily', 'fontSize', 'lineHeight', 'paddingLeft', 'paddingRight', 'letterSpacing', 'wordSpacing'].forEach(function (k) { mirror.style[k] = cs[k]; });
+    mirror.style.cssText += ';position:absolute;visibility:hidden;white-space:pre-wrap;overflow-wrap:break-word;width:' + body.clientWidth + 'px';
+    mirror.textContent = body.value.slice(0, at) + '\u200b';
+    document.body.appendChild(mirror);
+    var y = mirror.scrollHeight;
+    mirror.remove();
+    body.scrollTop = Math.max(0, y - body.clientHeight / 3);
+  }
+  function toolsSheet(s, cid) {
+    var bodyEl = $('#ch-body'), cursor = bodyEl ? bodyEl.selectionStart : 0, c = C.findChapter(s, cid);
+    var canSplit = bodyEl && cursor > 0 && bodyEl.value.slice(0, cursor).trim() && bodyEl.value.slice(cursor).trim();
+    var today = C.wordsToday(state, S.day(Date.now())), goal = state.settings.dailyGoal || 0;
+    openSheet('<h2>Writing tools</h2>' +
+      '<p class="meta">Today: ' + fmtWords(today) + (goal ? ' of ' + goal.toLocaleString('en') + (today >= goal ? ' ✓' : '') : '') + '</p>' +
+      '<div class="row-buttons">' +
+      '<button type="button" class="btn" id="t-find">Find & replace</button>' +
+      (lastFind ? '<button type="button" class="btn" id="t-next">Next “' + esc(lastFind.q.slice(0, 20)) + '”</button>' : '') +
+      '<button type="button" class="btn" id="t-focus">' + (focusMode ? 'Leave focus mode' : 'Focus mode') + '</button>' +
+      '<button type="button" class="btn" id="t-notes">Chapter notes' + (c.notes && c.notes.trim() ? ' ✓' : '') + '</button>' +
+      '<button type="button" class="btn" id="t-split"' + (canSplit ? '' : ' disabled') + '>Split chapter at the cursor</button></div>' +
+      (canSplit ? '' : '<p class="hint">To split this chapter in two, first tap in the text where the new chapter should start.</p>') +
+      '<label class="field"><span>Words per chapter in this story (goal)</span><input id="t-cgoal" type="text" inputmode="numeric" placeholder="No goal" value="' + (s.chapterGoal || '') + '"></label>' +
+      '<label class="field"><span>Words per day (goal)</span><input id="t-dgoal" type="text" inputmode="numeric" placeholder="No goal" value="' + (goal || '') + '"></label>' +
+      '<div class="row-buttons"><button type="button" class="btn primary" id="t-done">Done</button></div>',
+    function (p) {
+      function goals() {
+        var cg = C.goalNumber($('#t-cgoal', p).value), dg = C.goalNumber($('#t-dgoal', p).value);
+        if (cg !== (s.chapterGoal || 0) || dg !== (state.settings.dailyGoal || 0)) {
+          s.chapterGoal = cg;
+          if (dg) state.settings.dailyGoal = dg; else delete state.settings.dailyGoal;
+          changed();
+          var w = $('#wc'), b = $('#ch-body'); if (w && b) w.textContent = wcText(s, C.wordCount(b.value));
+        }
+      }
+      $('#t-done', p).onclick = function () { goals(); closeSheet(); };
+      $('#t-find', p).onclick = function () { goals(); findSheet(s, cid); };
+      $('#t-focus', p).onclick = function () { goals(); closeSheet(); setFocus(!focusMode); };
+      $('#t-notes', p).onclick = function () { goals(); chapterNotes(s, cid); };
+      $('#t-split', p).onclick = function () {
+        goals(); closeSheet();
+        if (leaveEditor) leaveEditor();
+        var before = c.body, n = C.splitChapter(s, cid, cursor);
+        if (!n) return;
+        changed(); go('#/s/' + s.id + '/c/' + n.id);
+        toast('Split: the rest is now chapter ' + (C.chapterIndex(s, n.id) + 1), 'Undo', function () {
+          if (leaveEditor) leaveEditor();
+          if (!C.unsplit(s, cid, n.id, before)) { toast('It was changed since: use “Join with the next chapter” instead'); return; }
+          changed(); go('#/s/' + s.id + '/c/' + cid);
+        });
+      };
+      if ($('#t-next', p)) $('#t-next', p).onclick = function () { goals(); closeSheet(); findAgain(s, cid); };
+    });
+  }
+  function findAgain(s, cid) {
+    var body = $('#ch-body'), f = lastFind;
+    var here = C.findInText(body.value, f.q, f.opts), from = body.selectionEnd || 0;
+    if (here.some(function (x) { return x.at >= from && x.at !== body.selectionStart; })) { selectMatch(body, f, from); return; }
+    // nothing further in this chapter: the next chapter that has it (wrapping around)
+    var i = C.chapterIndex(s, cid), n = s.chapters.length;
+    for (var k = 1; k <= n; k++) {
+      var c = s.chapters[(i + k) % n];
+      if (C.findInText(c.body, f.q, f.opts).length) {
+        if (c.id === cid) { selectMatch(body, f, 0); return; }
+        findNext = f; go('#/s/' + s.id + '/c/' + c.id); return;
+      }
+    }
+    toast('“' + f.q + '” isn’t in this story any more');
+  }
+  function findSheet(s, cid) {
+    var f = lastFind || { q: '', r: '', opts: {} };
+    openSheet('<h2>Find in this story</h2>' +
+      '<label class="field"><span>Find</span><input id="fr-find" type="text" autofocus autocapitalize="off" autocomplete="off" value="' + esc(f.q) + '"></label>' +
+      '<label class="field"><span>Replace with</span><input id="fr-repl" type="text" autocapitalize="off" autocomplete="off" value="' + esc(f.r || '') + '"></label>' +
+      '<label class="check"><input type="checkbox" id="fr-case"' + (f.opts.matchCase ? ' checked' : '') + '> Match capitals</label>' +
+      '<label class="check"><input type="checkbox" id="fr-word"' + (f.opts.wholeWord ? ' checked' : '') + '> Whole words only</label>' +
+      '<p class="meta" id="fr-count" aria-live="polite"></p><ul class="rows" id="fr-list"></ul>' +
+      '<div class="row-buttons"><button type="button" class="btn primary" id="fr-all" disabled>Replace all</button><button type="button" class="btn" data-close>Close</button></div>',
+    function (p) {
+      var q = $('#fr-find', p), r = $('#fr-repl', p), mc = $('#fr-case', p), ww = $('#fr-word', p);
+      function cur() { return { q: q.value, r: r.value, opts: { matchCase: mc.checked, wholeWord: ww.checked } }; }
+      function show() {
+        var c = cur(), hits = C.findInStory(s, c.q, c.opts), per = {}, order = [];
+        lastFind = c.q ? c : null;
+        hits.forEach(function (h) { if (!per[h.cid]) { per[h.cid] = 0; order.push(h.cid); } per[h.cid]++; });
+        $('#fr-count', p).textContent = !c.q ? '' : hits.length ? plural(hits.length, 'match', 'matches') + ' in ' + plural(order.length, 'chapter') : 'Not found in this story';
+        $('#fr-list', p).innerHTML = order.slice(0, 50).map(function (id) {
+          var ch = C.findChapter(s, id);
+          return '<li class="row"><button type="button" class="linkish grow" data-go="' + id + '"><span class="grow">' + esc(C.chapterLabel(s, ch)) + '</span><span class="meta">' + per[id] + '</span></button></li>';
+        }).join('');
+        $('#fr-all', p).disabled = !hits.length;
+        $all('[data-go]', p).forEach(function (b) {
+          b.onclick = function () {
+            var id = b.getAttribute('data-go');
+            findNext = cur(); closeSheet();
+            if (id === cid && $('#ch-body')) { var f2 = findNext; findNext = null; selectMatch($('#ch-body'), f2, 0); }
+            else go('#/s/' + s.id + '/c/' + id);
+          };
+        });
+        return { hits: hits.length, chapters: order.length };
+      }
+      [q, r].forEach(function (el) { el.addEventListener('input', show); });
+      [mc, ww].forEach(function (el) { el.addEventListener('change', show); });
+      $('#fr-all', p).onclick = function () {
+        var c = cur(), n = show();
+        if (!n.hits) return;
+        ask('Replace ' + plural(n.hits, 'match', 'matches') + '?', '“' + c.q + '” becomes “' + c.r + '” in ' + plural(n.chapters, 'chapter') + '. You can undo it right after.', [
+          { label: 'Replace all', primary: true, fn: function () {
+            if (leaveEditor) leaveEditor();
+            var res = C.replaceInStory(s, c.q, c.r, c.opts);
+            changed(); route();
+            toast('Replaced ' + plural(res.count, 'match', 'matches'), 'Undo', function () {
+              if (leaveEditor) leaveEditor();
+              if (C.replaceUndo(s, res.undo) < 0) { toast('Not undone: you’ve written in those chapters since'); return; }
+              changed(); route(); toast('Put back');
+            });
+          } },
+          { label: 'Cancel' }]);
+      };
+      show();
+    });
   }
 
   function castSheet(s, cid) {
@@ -440,7 +745,9 @@
         { label: 'Add a character', primary: true, fn: function () { newCharacter(s); } }, { label: 'Close' }]);
       return;
     }
+    var named = C.namedNotTicked(s, cid);
     openSheet('<h2>Who’s in this chapter?</h2><p class="hint">Tick the characters who appear here. Tap a name to see their details.</p>' +
+      (named.length ? '<div class="warn">Named in this chapter: ' + named.map(function (ch) { return esc(ch.name); }).join(', ') + ' <button type="button" class="btn small" id="tick-named">Tick ' + (named.length === 1 ? 'them' : 'all ' + named.length) + '</button></div>' : '') +
       '<ul class="rows">' + s.characters.map(function (ch) {
         var on = ch.chapters.indexOf(cid) >= 0;
         return '<li class="row"><input type="checkbox" id="cb-' + ch.id + '" data-ch="' + ch.id + '"' + (on ? ' checked' : '') + ' aria-label="' + esc(ch.name) + ' is in this chapter">' +
@@ -449,6 +756,7 @@
     function (p) {
       $all('[data-ch]', p).forEach(function (cb) { cb.onchange = function () { C.setAppears(s, cb.getAttribute('data-ch'), cid, cb.checked); changed(); castBadge(s, cid); }; });
       $all('[data-peek]', p).forEach(function (b) { b.onclick = function () { peekCharacter(s, b.getAttribute('data-peek'), cid); }; });
+      if ($('#tick-named', p)) $('#tick-named', p).onclick = function () { named.forEach(function (ch) { C.setAppears(s, ch.id, cid, true); }); changed(); castBadge(s, cid); castSheet(s, cid); };
     });
   }
   function castBadge(s, cid) {
@@ -460,10 +768,11 @@
   }
   function peekCharacter(s, id, cid) {
     var ch = C.findCharacter(s, id);
-    var parts = [['Age', ch.age], ['Looks', ch.look], ['Personality', ch.personality], ['Backstory', ch.backstory], ['Wants', ch.goals], ['Notes', ch.notes]]
+    var parts = [['Also called', ch.aka], ['Age', ch.age], ['Looks', ch.look], ['Personality', ch.personality], ['Backstory', ch.backstory], ['Wants', ch.goals], ['Notes', ch.notes]]
       .filter(function (x) { return x[1] && x[1].trim(); });
     openSheet('<h2>' + avatar(ch) + ' ' + esc(ch.name) + '</h2><p class="meta">' + esc(ch.role) + '</p>' +
       (parts.length ? parts.map(function (x) { return '<h3>' + x[0] + '</h3><p class="pre">' + esc(x[1]) + '</p>'; }).join('') : '<p class="hint">No details yet.</p>') +
+      (C.linksOf(s, id).length ? '<h3>Relationships</h3><p>' + C.linksOf(s, id).map(function (l) { return '<b>' + esc(l.ch.name) + '</b> · ' + esc((l.mine ? ch : l.ch).name) + ': ' + esc(l.label); }).join('<br>') + '</p>' : '') +
       '<div class="row-buttons"><button type="button" class="btn" id="pk-back">Back</button><a class="btn" href="#/s/' + s.id + '/p/' + id + '" id="pk-edit">Edit</a></div>',
     function (p) {
       $('#pk-back', p).onclick = function () { castSheet(s, cid); };
@@ -472,10 +781,12 @@
   }
 
   // ---------------------------------------------------------------- characters
+  var COVER_HEX = { plum: '#8E5BB5', rose: '#C0607A', teal: '#4E8C8A', amber: '#C7843B', blue: '#5A74B8', green: '#6E9C4F', red: '#B5564E', slate: '#6B7280' };
   var COLORS = ['#8E5BB5', '#C0607A', '#4E8C8A', '#C7843B', '#5A74B8', '#6E9C4F', '#B5564E', '#7A6A9E'];
   function avatar(ch) {
     var h = 0; for (var i = 0; i < ch.id.length; i++) h = (h * 31 + ch.id.charCodeAt(i)) >>> 0;
     var init = (ch.name.trim()[0] || '?').toUpperCase();
+    if (ch.photo) return '<img class="avatar" src="' + ch.photo + '" alt="" aria-hidden="true">';
     return '<span class="avatar" style="background:' + COLORS[h % COLORS.length] + '" aria-hidden="true">' + esc(init) + '</span>';
   }
   function newCharacter(s) {
@@ -488,7 +799,8 @@
   function renderCharacters(s) {
     var q = renderCharacters.q || '';
     var html = topbar({ back: '#/', title: s.title }) + storyTabs(s, 'characters') + '<main class="page">' +
-      '<button type="button" class="btn primary big" id="new-char">+ New character</button>';
+      '<button type="button" class="btn primary big" id="new-char">+ New character</button>' +
+      (s.characters.length && s.chapters.length ? '<p class="center"><a href="#/s/' + s.id + '/grid">Who’s in which chapter (table)</a></p>' : '');
     if (s.characters.length > 5) html += '<input type="search" id="char-q" class="search" placeholder="Find a character" value="' + esc(q) + '" aria-label="Find a character">';
     var groups = C.groupedCharacters(s);
     if (!groups.length) html += '<div class="empty"><p>Keep your cast in one place: who they are, how they look, what they want, and which chapters they’re in.</p></div>';
@@ -517,14 +829,55 @@
       qi.oninput = filter; filter();
     }
   }
+  /* A table: characters down the side, chapters across; tap a cell to tick or untick. ◦ = named in the text but not
+     ticked. Wide stories scroll sideways inside the table only. */
+  function renderGrid(s) {
+    var chs = s.characters, cs = s.chapters;
+    var named = {};
+    chs.forEach(function (ch) { C.mentions(s, ch.id).forEach(function (cid) { named[ch.id + '|' + cid] = 1; }); });
+    var html = topbar({ back: '#/s/' + s.id + '/characters', title: 'Who’s in which chapter' }) + '<main class="page">' +
+      '<p class="hint">Tap a square to tick or untick. ● in the chapter · ◦ named in the text but not ticked.</p>';
+    if (!chs.length || !cs.length) html += '<p class="empty">Add characters and chapters first.</p>';
+    else {
+      html += '<div class="grid-wrap"><table class="grid"><thead><tr><th scope="col" class="corner"></th>' +
+        cs.map(function (c, i) { return '<th scope="col" title="' + esc(C.chapterLabel(s, c)) + '">' + (i + 1) + '</th>'; }).join('') + '<th scope="col">All</th></tr></thead><tbody>' +
+        chs.map(function (ch) {
+          return '<tr><th scope="row"><a href="#/s/' + s.id + '/p/' + ch.id + '">' + esc(ch.name) + '</a></th>' + cs.map(function (c, i) {
+            var on = ch.chapters.indexOf(c.id) >= 0, nm = !on && named[ch.id + '|' + c.id];
+            return '<td><button type="button" class="cell' + (on ? ' on' : nm ? ' named' : '') + '" data-p="' + ch.id + '" data-c="' + c.id + '" aria-pressed="' + on + '" aria-label="' + esc(ch.name) + ' in chapter ' + (i + 1) + '">' + (on ? '●' : nm ? '◦' : '') + '</button></td>';
+          }).join('') + '<td class="meta" data-row="' + ch.id + '">' + ch.chapters.length + '</td></tr>';
+        }).join('') +
+        '<tr><th scope="row" class="meta">Characters</th>' + cs.map(function (c) { return '<td class="meta" data-col="' + c.id + '">' + C.charactersIn(s, c.id).length + '</td>'; }).join('') + '<td></td></tr>' +
+        '</tbody></table></div>';
+    }
+    html += '</main>';
+    view.innerHTML = html;
+    $all('.cell', view).forEach(function (b) {
+      b.onclick = function () {
+        var pid = b.getAttribute('data-p'), cid = b.getAttribute('data-c'), on = b.getAttribute('aria-pressed') !== 'true';
+        C.setAppears(s, pid, cid, on); changed();
+        // just this square and the two totals (no redraw: finding names in a long story takes a moment)
+        var nm = !on && named[pid + '|' + cid];
+        b.className = 'cell' + (on ? ' on' : nm ? ' named' : '');
+        b.textContent = on ? '●' : nm ? '◦' : '';
+        b.setAttribute('aria-pressed', String(on));
+        var rt = $('[data-row="' + pid + '"]', view), ct = $('[data-col="' + cid + '"]', view);
+        if (rt) rt.textContent = C.findCharacter(s, pid).chapters.length;
+        if (ct) ct.textContent = C.charactersIn(s, cid).length;
+      };
+    });
+  }
   function renderCharacter(s, id) {
     var ch = C.findCharacter(s, id);
     if (!ch) { go('#/s/' + s.id + '/characters'); return; }
     function area(f, label, hint) {
       return '<label class="field"><span>' + label + '</span><textarea data-f="' + f + '" rows="3" placeholder="' + esc(hint) + '">' + esc(ch[f]) + '</textarea></label>';
     }
+    var mentioned = C.mentions(s, id), named = mentioned.filter(function (cid) { return ch.chapters.indexOf(cid) < 0; });
     var html = topbar({ back: '#/s/' + s.id + '/characters', title: ch.name }) + '<main class="page form">' +
-      '<div class="char-head">' + avatar(ch) + '<label class="field grow"><span>Name</span><input data-f="name" type="text" maxlength="120" value="' + esc(ch.name) + '"></label></div>' +
+      '<div class="char-head"><button type="button" class="photo-btn" id="photo" aria-label="' + (ch.photo ? 'Change or remove the photo' : 'Add a photo') + '">' + avatar(ch) + '<span class="photo-tag">' + (ch.photo ? 'Change' : '+ Photo') + '</span></button>' +
+      '<label class="field grow"><span>Name</span><input data-f="name" type="text" maxlength="120" value="' + esc(ch.name) + '"></label></div>' +
+      '<label class="field"><span>Also called</span><input data-f="aka" type="text" maxlength="200" value="' + esc(ch.aka || '') + '" placeholder="Nicknames, titles: Bee, Mr. B"></label>' +
       '<label class="field"><span>Role in the story</span><select data-f="role">' + C.ROLES.map(function (r) { return '<option' + (r === ch.role ? ' selected' : '') + '>' + r + '</option>'; }).join('') + '</select></label>' +
       '<label class="field"><span>Age</span><input data-f="age" type="text" maxlength="60" value="' + esc(ch.age) + '" placeholder="e.g. 17, or “early thirties”"></label>' +
       area('look', 'How they look', 'Hair, eyes, height, style, scars…') +
@@ -532,13 +885,17 @@
       area('backstory', 'Backstory', 'Where they come from, what happened to them') +
       area('goals', 'What they want', 'Their goal, and what stands in the way') +
       area('notes', 'Other notes', 'Relationships, quotes, ideas…') +
+      '<h2 class="group">Relationships</h2><ul class="rows" id="links">' + linkRows(s, id) + '</ul>' +
+      (s.characters.length > 1 ? '<button type="button" class="btn small" id="add-link">+ Add a relationship</button>' : '<p class="hint">Add more characters to note how they’re related.</p>') +
       '<h2 class="group">In these chapters</h2>' +
+      (named.length ? '<div class="warn" id="named">Named in ' + plural(named.length, 'chapter') + ' that aren’t ticked. <button type="button" class="btn small" id="tick-named">Tick ' + (named.length === 1 ? 'it' : 'them') + '</button></div>' : '') +
       (s.chapters.length ? '<ul class="rows">' + s.chapters.map(function (c, i) {
-        return '<li class="row"><label class="check grow"><input type="checkbox" data-ap="' + c.id + '"' + (ch.chapters.indexOf(c.id) >= 0 ? ' checked' : '') + '> ' + (i + 1) + '. ' + esc(c.title.trim() || 'Chapter ' + (i + 1)) + '</label></li>';
+        return '<li class="row"><label class="check grow"><input type="checkbox" data-ap="' + c.id + '"' + (ch.chapters.indexOf(c.id) >= 0 ? ' checked' : '') + '> ' + (i + 1) + '. ' + esc(c.title.trim() || 'Chapter ' + (i + 1)) +
+          (mentioned.indexOf(c.id) >= 0 ? ' <span class="meta inline">named here</span>' : '') + '</label></li>';
       }).join('') + '</ul>' : '<p class="hint">No chapters yet.</p>') +
       '<div class="row-buttons"><button type="button" class="btn small" id="ch-up">Move up</button><button type="button" class="btn small" id="ch-down">Move down</button>' +
       '<button type="button" class="btn small danger" id="ch-del">Delete character</button></div>' +
-      '<p class="meta center"><span id="saved">Saved</span></p></main>';
+      '<p class="meta center">' + savedSpan() + '</p></main>';
     view.innerHTML = html;
     $all('[data-f]', view).forEach(function (el) {
       el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', function () {
@@ -549,6 +906,18 @@
       });
     });
     $all('[data-ap]', view).forEach(function (cb) { cb.onchange = function () { C.setAppears(s, id, cb.getAttribute('data-ap'), cb.checked); changed(); }; });
+    $('#photo').onclick = function () {
+      if (!ch.photo) return pickPhoto(s, id);
+      ask(ch.name + '’s photo', '', [
+        { label: 'Choose another', primary: true, fn: function () { pickPhoto(s, id); } },
+        { label: 'Remove photo', danger: true, fn: function () { C.setPhoto(s, id, ''); changed(); renderCharacter(s, id); } },
+        { label: 'Cancel' }]);
+    };
+    if ($('#tick-named')) $('#tick-named').onclick = function () {
+      named.forEach(function (cid) { C.setAppears(s, id, cid, true); }); changed(); renderCharacter(s, id); toast('Ticked ' + plural(named.length, 'chapter'));
+    };
+    if ($('#add-link')) $('#add-link').onclick = function () { linkSheet(s, id); };
+    wireLinks(s, id);
     $('#ch-up').onclick = function () { toast(C.moveCharacter(s, id, -1) ? (changed(), 'Moved up in ' + ch.role) : 'Already first in ' + ch.role); };
     $('#ch-down').onclick = function () { toast(C.moveCharacter(s, id, 1) ? (changed(), 'Moved down in ' + ch.role) : 'Already last in ' + ch.role); };
     $('#ch-del').onclick = function () {
@@ -557,16 +926,73 @@
     };
   }
 
+  /* A photo from her library, cropped to a square and shrunk (so it stays small in the app and in backups). */
+  function pickPhoto(s, id) {
+    var inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = 'image/*';
+    inp.onchange = function () {
+      var f = inp.files && inp.files[0];
+      if (!f) return;
+      var url = URL.createObjectURL(f), img = new Image();
+      img.onload = function () {
+        var size = 320, side = Math.min(img.naturalWidth, img.naturalHeight), cv = document.createElement('canvas');
+        cv.width = cv.height = size;
+        var g = cv.getContext('2d');
+        g.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, size, size);
+        URL.revokeObjectURL(url);
+        var data = '', q = 0.85;
+        do { data = cv.toDataURL('image/jpeg', q); q -= 0.15; } while (data.length > 150000 && q > 0.3);
+        if (!C.setPhoto(s, id, data)) { toast('Couldn’t use that picture'); return; }
+        changed(); if (location.hash === '#/s/' + s.id + '/p/' + id) renderCharacter(s, id);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); toast('Couldn’t open that picture'); };
+      img.src = url;
+    };
+    inp.click();
+  }
+  function linkRows(s, id) {
+    var ls = C.linksOf(s, id);
+    if (!ls.length) return '<li class="row"><span class="hint">None yet.</span></li>';
+    return ls.map(function (l) {
+      return '<li class="row"><a class="grow charlink" href="#/s/' + s.id + '/p/' + l.ch.id + '">' + avatar(l.ch) + '<span><b>' + esc(l.ch.name) + '</b><span class="meta">' +
+        esc((l.mine ? C.findCharacter(s, id) : l.ch).name) + ': ' + esc(l.label) + '</span></span></a>' +
+        (l.mine ? '<button type="button" class="icon" data-link="' + l.ch.id + '" aria-label="Change how they’re related to ' + esc(l.ch.name) + '">⋯</button>' : '') + '</li>';
+    }).join('');
+  }
+  function wireLinks(s, id) { $all('[data-link]', view).forEach(function (b) { b.onclick = function () { linkSheet(s, id, b.getAttribute('data-link')); }; }); }
+  function linkSheet(s, id, toId) {
+    var me = C.findCharacter(s, id), cur = toId ? (me.links || []).filter(function (l) { return l.to === toId; })[0] : null;
+    var others = s.characters.filter(function (o) { return o.id !== id; });
+    openSheet('<h2>' + esc(me.name) + ' and…</h2>' +
+      '<label class="field"><span>Who</span><select id="lk-to">' + others.map(function (o) { return '<option value="' + o.id + '"' + (o.id === toId ? ' selected' : '') + '>' + esc(o.name) + '</option>'; }).join('') + '</select></label>' +
+      '<label class="field"><span>What is ' + esc(me.name) + ' to them?</span><input id="lk-label" type="text" maxlength="80" value="' + esc(cur ? cur.label : '') + '" placeholder="older sister, best friend, rival, secretly in love…" autofocus></label>' +
+      '<div class="row-buttons"><button type="button" class="btn primary" id="lk-ok">Save</button>' + (cur ? '<button type="button" class="btn danger" id="lk-del">Remove</button>' : '') + '<button type="button" class="btn" data-close>Cancel</button></div>',
+    function (p) {
+      function done() { changed(); closeSheet(); var ul = $('#links'); if (ul) { ul.innerHTML = linkRows(s, id); wireLinks(s, id); } }
+      $('#lk-ok', p).onclick = function () {
+        var to = $('#lk-to', p).value, label = $('#lk-label', p).value.trim();
+        if (!label) { $('#lk-label', p).focus(); return; }
+        if (toId && to !== toId) C.setLink(s, id, toId, '');
+        C.setLink(s, id, to, label); done();
+      };
+      if ($('#lk-del', p)) $('#lk-del', p).onclick = function () { C.setLink(s, id, toId, ''); done(); };
+    });
+  }
+
   // ---------------------------------------------------------------- story details
   function renderDetails(s) {
     var html = topbar({ back: '#/', title: s.title }) + storyTabs(s, 'details') + '<main class="page form">' +
       '<label class="field"><span>Title</span><input data-f="title" type="text" maxlength="200" value="' + esc(s.title) + '"></label>' +
       '<label class="field"><span>Genre</span><input data-f="genre" type="text" maxlength="120" value="' + esc(s.genre) + '" placeholder="Romance, fantasy, mystery…"></label>' +
+      '<label class="field"><span>Status</span><select id="d-status">' + C.STORY_STATUSES.map(function (v) { return '<option value="' + v + '"' + (s.status === v ? ' selected' : '') + '>' + (v || 'Not set') + '</option>'; }).join('') + '</select></label>' +
+      '<div class="field"><span>Cover colour</span><div class="swatches" role="radiogroup" aria-label="Cover colour">' + C.COVERS.map(function (v) {
+        return '<button type="button" role="radio" class="swatch' + (v ? '' : ' none') + '" data-cover="' + v + '" aria-checked="' + (s.cover === v) + '" aria-label="' + (v || 'No colour') + '"' + (v ? ' style="background:' + COVER_HEX[v] + '"' : '') + '></button>';
+      }).join('') + '</div></div>' +
       '<label class="field"><span>Description</span><textarea data-f="blurb" rows="4" placeholder="What the story is about (like the blurb on the back of a book)">' + esc(s.blurb) + '</textarea></label>' +
       '<label class="field"><span>Plot notes and ideas</span><textarea data-f="plot" rows="8" placeholder="Outline, twists, world-building, things to remember…">' + esc(s.plot) + '</textarea></label>' +
       '<p class="meta">' + plural(s.chapters.length, 'chapter') + ' · ' + plural(s.characters.length, 'character') + ' · ' + fmtWords(C.storyWords(s)) + ' · started ' + esc(new Date(s.created).toLocaleDateString('en', { month: 'long', day: 'numeric', year: 'numeric' })) + '</p>' +
       '<div class="row-buttons"><button type="button" class="btn" id="export">Save as a text file</button><button type="button" class="btn danger" id="del-story">Delete story</button></div>' +
-      '<p class="meta center"><span id="saved">Saved</span></p></main>';
+      '<p class="meta center">' + savedSpan() + '</p></main>';
     view.innerHTML = html;
     $all('[data-f]', view).forEach(function (el) {
       el.addEventListener('input', function () {
@@ -576,6 +1002,13 @@
         s.updated = new Date().toISOString();
         changed();
       });
+    });
+    $('#d-status').onchange = function () { s.status = this.value; s.updated = new Date().toISOString(); changed(); };
+    $all('[data-cover]', view).forEach(function (b) {
+      b.onclick = function () {
+        s.cover = b.getAttribute('data-cover'); changed();
+        $all('[data-cover]', view).forEach(function (x) { x.setAttribute('aria-checked', String(x === b)); });
+      };
     });
     $('#export').onclick = function () { exportStory(s); };
     $('#del-story').onclick = function () {
@@ -685,8 +1118,21 @@
     S.list().then(function (copies) {
       var box = $('#copies');
       if (!box || !copies.length) return;
-      box.innerHTML = '<h2 class="group">Earlier copies on this iPhone</h2><p class="hint">Inara keeps the last version of each day for 2 weeks, and a copy before every restore.</p><ul class="rows">' +
-        copies.map(function (b) { return '<li class="row"><span class="grow"><span class="lbl">' + esc(b.label) + '</span><span class="meta">' + Math.max(1, Math.round(b.size / 1024)) + ' KB</span></span><button type="button" class="btn small" data-copy="' + esc(b.name) + '">Restore</button></li>'; }).join('') + '</ul>';
+      box.innerHTML = '<h2 class="group">Earlier copies on this iPhone</h2><p class="hint">Inara keeps the last version of each day for 2 weeks. Copies made before a restore (or of stories that didn’t open) stay until you delete them.</p><ul class="rows">' +
+        copies.map(function (b) {
+          var daily = /^state-\d{4}-\d{2}-\d{2}$/.test(b.name);
+          return '<li class="row"><span class="grow"><span class="lbl">' + esc(b.label) + '</span><span class="meta">' + Math.max(1, Math.round(b.size / 1024)) + ' KB</span></span>' +
+            (daily ? '' : '<button type="button" class="btn small danger" data-delcopy="' + esc(b.name) + '" aria-label="Delete this copy">Delete</button>') +
+            '<button type="button" class="btn small" data-copy="' + esc(b.name) + '">Restore</button></li>';
+        }).join('') + '</ul>';
+      $all('[data-delcopy]', box).forEach(function (b) {
+        b.onclick = function () {
+          var name = b.getAttribute('data-delcopy'), lbl = $('.lbl', b.closest('li')).textContent;
+          ask('Delete the copy from ' + lbl + '?', 'Only this earlier copy is deleted, not what’s in the app now. This can’t be undone.', [
+            { label: 'Delete', danger: true, fn: function () { S.removeCopy(name).then(function (ok) { toast(ok ? 'Copy deleted' : 'Couldn’t delete it'); renderSettings(); }); } },
+            { label: 'Cancel' }]);
+        };
+      });
       $all('[data-copy]', box).forEach(function (b) {
         b.onclick = function () {
           var lbl = $('.lbl', b.closest('li')).textContent;
@@ -706,8 +1152,7 @@
     navigator.serviceWorker.addEventListener('controllerchange', function () {
       if (reloading || !upd.ready) return;
       reloading = true;
-      try { sessionStorage.setItem('inara.updated', '1'); } catch (e) { /* private mode */ }
-      location.reload();
+      reloadWhenSaved();
     });
     navigator.serviceWorker.register('sw.js').then(function (reg) {
       upd.on = true; upd.reg = reg;
@@ -720,10 +1165,22 @@
       document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') reg.update().catch(function () {}); });
     }).catch(function () { /* opened from a file or an old browser: works, without offline/updates */ });
   }
+  /* The new version took over: reload into it, but only once everything is saved (otherwise on the next try). */
+  function reloadWhenSaved() {
+    window.InaraSaveNow().then(function (err) {
+      if (err || window.InaraDirty()) { upd.reloadLater = true; return; }
+      upd.reloadLater = false;
+      try { sessionStorage.setItem('inara.updated', '1'); } catch (e) { /* private mode */ }
+      location.reload();
+    });
+  }
   function applyUpdate(now) {
     if (!upd.ready || !upd.reg || !upd.reg.waiting) return;
     var w = upd.reg.waiting;
-    (window.InaraSaveNow() || Promise.resolve()).then(function () { w.postMessage('skip-waiting'); });
+    window.InaraSaveNow().then(function (err) {
+      if (err || window.InaraDirty()) { if (now) toast('Not updated yet: your latest changes aren’t saved'); return; }
+      w.postMessage('skip-waiting');
+    });
   }
   window.InaraUpdateState = function () { if (location.hash === '#/settings') renderSettings(); };
 
@@ -739,6 +1196,7 @@
   // ---------------------------------------------------------------- router
   function route() {
     closeSheet();
+    if (leaveEditor) leaveEditor();
     if (saveTimer) saveNow();
     var h = location.hash || '#/', m;
     if (h !== '#/notes') renderNotes.from = h;
@@ -754,6 +1212,7 @@
       if (rest === 'characters') return renderCharacters(s);
       if (rest === 'details') return renderDetails(s);
       if (rest === 'trash') return renderStoryTrash(s);
+      if (rest === 'grid') return renderGrid(s);
       if ((mm = rest.match(/^c\/(.+)$/))) return renderEditor(s, mm[1]);
       if ((mm = rest.match(/^p\/(.+)$/))) return renderCharacter(s, mm[1]);
       return renderChapters(s);
@@ -779,8 +1238,9 @@
     window.addEventListener('pagehide', function () { window.InaraSaveNow(); });
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState !== 'hidden') return;
+      if (upd.reloadLater) return reloadWhenSaved();
       var p = window.InaraSaveNow();
-      if (upd.ready) (p || Promise.resolve()).then(function () { applyUpdate(false); });
+      if (upd.ready) p.then(function (err) { if (!err) applyUpdate(false); });
     });
     route();
     try { if (sessionStorage.getItem('inara.updated')) { sessionStorage.removeItem('inara.updated'); toast('Inara was updated to ' + VERSION); } } catch (e) { /* private mode */ }

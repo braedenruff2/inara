@@ -318,6 +318,367 @@ async function noSideScroll(page) {
       await ctx.close();
     }
 
+    // ---- writing tools: find & replace (with undo), focus mode, goals, back where she was in each chapter
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      await page.click('#new-story'); await page.fill('#pt', 'Tools'); await page.click('#pt-ok');
+      const long = Array.from({ length: 200 }, (_, i) => 'Line ' + i + ' of the sea.').join('\n');
+      await page.fill('#ch-body', 'Anna walked. ' + long + '\nAnna stopped.');
+      await page.click('#next-new');
+      await page.waitForSelector('#ch-title[placeholder="Chapter 2"]');
+      await page.fill('#ch-body', 'Then anna ran to Annabelle.');
+      // find: count, per chapter, jump to a chapter with the match selected
+      await page.click('#tools'); await page.click('#t-find');
+      await page.fill('#fr-find', 'anna');
+      await page.waitForFunction(() => document.querySelector('#fr-count').textContent === '4 matches in 2 chapters');
+      await page.check('#fr-word');
+      await page.waitForFunction(() => document.querySelector('#fr-count').textContent === '3 matches in 2 chapters');
+      await page.click('[data-go] >> nth=0');
+      await page.waitForFunction(() => document.querySelector('#ch-title').value === '' && document.querySelector('#ch-body').value.startsWith('Anna walked'));
+      await page.waitForFunction(() => { const b = document.querySelector('#ch-body'); return document.activeElement === b && b.selectionStart === 0 && b.selectionEnd === 4; });
+      // Next goes to the following match, even far down (scrolled into view), then on to the next chapter
+      await page.click('#tools'); await page.click('#t-next');
+      await page.waitForFunction(() => { const b = document.querySelector('#ch-body'); return b.value.slice(b.selectionStart, b.selectionEnd) === 'Anna' && b.selectionStart > 1000; });
+      assert.ok(await page.evaluate(() => document.querySelector('#ch-body').scrollTop) > 500);
+      await page.click('#tools'); await page.click('#t-next');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value.startsWith('Then'));
+      // replace all, then undo
+      await page.click('#tools'); await page.click('#t-find');
+      await page.fill('#fr-repl', 'Ana');
+      await page.click('#fr-all');
+      await page.click('#sheet .btn.primary');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value === 'Then Ana ran to Annabelle.');
+      assert.ok((await page.evaluate(() => InaraTest.state().stories[0].chapters[0].body)).startsWith('Ana walked.'));
+      await page.click('#toast button');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value === 'Then anna ran to Annabelle.');
+      assert.ok((await page.evaluate(() => InaraTest.state().stories[0].chapters[0].body)).startsWith('Anna walked.'));
+      // goals: words per chapter in the footer, words today, goal reached
+      const soFar = await page.evaluate(() => InaraTest.state().settings.today.words);
+      assert.ok(soFar > 1000, String(soFar)); // everything typed today counts
+      await page.click('#tools');
+      await page.fill('#t-cgoal', '1500');
+      await page.fill('#t-dgoal', String(soFar + 5));
+      await page.click('#t-done');
+      await page.waitForFunction(() => document.querySelector('#wc').textContent === '5 / 1,500 words');
+      await page.focus('#ch-body'); await page.evaluate(() => { const b = document.querySelector('#ch-body'); b.setSelectionRange(b.value.length, b.value.length); });
+      await page.type('#ch-body', ' One two three four five six', { delay: 5 });
+      await page.getByText('Daily goal reached', { exact: false }).waitFor();
+      await page.click('#tools');
+      assert.ok((await page.textContent('#sheet')).includes('of ' + (soFar + 5).toLocaleString('en') + ' ✓'));
+      await page.click('#t-done');
+      // focus mode hides the bars; Done brings them back; it stays on across chapters
+      await page.click('#tools'); await page.click('#t-focus');
+      assert.strictEqual(await page.isVisible('#prev'), false);
+      assert.strictEqual(await page.isVisible('header.top'), false);
+      await page.goto(URL + '#/'); await page.click('.card'); await page.click('.chapter-link >> nth=0');
+      await page.waitForSelector('#unfocus', { state: 'visible' });
+      assert.strictEqual(await page.isVisible('#next'), false);
+      await page.click('#unfocus');
+      assert.strictEqual(await page.isVisible('#prev'), true);
+      // scroll + cursor are kept per chapter (also after a restart)
+      await page.evaluate(() => { const b = document.querySelector('#ch-body'); b.setSelectionRange(2000, 2000); b.scrollTop = 900; b.dispatchEvent(new Event('scroll')); });
+      await page.click('#next');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value.startsWith('Then'));
+      await page.reload(); await page.waitForSelector('html[data-ready]');
+      await page.goto(URL + '#/'); await page.click('.card'); await page.click('.chapter-link >> nth=0');
+      await page.waitForFunction(() => { const b = document.querySelector('#ch-body'); return b && b.scrollTop > 800 && b.selectionStart === 2000; });
+      // the goals and today's words were saved
+      const st = await page.evaluate(() => InaraTest.state());
+      assert.strictEqual(st.stories[0].chapterGoal, 1500); assert.strictEqual(st.settings.dailyGoal, soFar + 5);
+      assert.ok(st.settings.today.words >= soFar + 6, soFar + ' ' + JSON.stringify(st.settings.today));
+      await noSideScroll(page);
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
+    // ---- organising: chapter notes, duplicate, split at the cursor (undo), join (undo), story status + cover
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      await page.click('#new-story'); await page.fill('#pt', 'Organised'); await page.click('#pt-ok');
+      await page.fill('#ch-title', 'Opening');
+      await page.fill('#ch-body', 'Part one.\n\nPart two.');
+      // split where the cursor is
+      await page.evaluate(() => { const b = document.querySelector('#ch-body'); b.focus(); b.setSelectionRange(11, 11); b.blur(); });
+      await page.click('#tools'); await page.click('#t-split');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value === 'Part two.');
+      assert.strictEqual(await page.getAttribute('#ch-title', 'placeholder'), 'Chapter 2');
+      await page.click('#toast button'); // undo
+      await page.waitForFunction(() => document.querySelector('#ch-body').value === 'Part one.\n\nPart two.');
+      assert.strictEqual(await page.evaluate(() => InaraTest.state().stories[0].chapters.length), 1);
+      // split again, then notes on chapter 1 from the writing screen
+      await page.evaluate(() => { const b = document.querySelector('#ch-body'); b.focus(); b.setSelectionRange(11, 11); b.blur(); });
+      await page.click('#tools'); await page.click('#t-split');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value === 'Part two.');
+      await page.click('#prev');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value === 'Part one.');
+      await page.click('#tools'); await page.click('#t-notes');
+      await page.fill('#cn-text', 'Make the opening stronger');
+      await page.click('#cn-done');
+      // chapter list: notes marker, duplicate, join
+      await page.click('a[aria-label="Back to chapters"]');
+      await page.waitForSelector('#chapter-list');
+      assert.ok((await page.textContent('#chapter-list li:nth-child(1) .meta')).includes('notes'));
+      await page.click('[data-more] >> nth=0'); await page.click('#m-dup');
+      await page.waitForFunction(() => document.querySelectorAll('#chapter-list li').length === 3);
+      assert.deepStrictEqual(await titles(page), ['Opening', 'Opening (copy)', 'Chapter 3']);
+      await page.click('[data-more] >> nth=1'); await page.click('#m-merge'); await page.click('#sheet .btn.primary');
+      await page.waitForFunction(() => document.querySelectorAll('#chapter-list li').length === 2);
+      assert.strictEqual(await page.evaluate(() => InaraTest.state().stories[0].chapters[1].body), 'Part one.\n\nPart two.');
+      await page.click('#toast button');
+      await page.waitForFunction(() => document.querySelectorAll('#chapter-list li').length === 3);
+      assert.strictEqual(await page.evaluate(() => InaraTest.state().stories[0].chapters[2].body), 'Part two.');
+      assert.strictEqual(await page.evaluate(() => InaraTest.state().stories[0].trash.length), 0);
+      // story status + cover colour show on the library
+      await page.click('a.tab:has-text("Details")');
+      await page.selectOption('#d-status', 'Ongoing');
+      await page.click('[data-cover="teal"]');
+      assert.strictEqual(await page.getAttribute('[data-cover="teal"]', 'aria-checked'), 'true');
+      await page.evaluate(() => InaraSaveNow());
+      await page.reload(); await page.waitForSelector('html[data-ready]');
+      await page.goto(URL + '#/');
+      assert.ok((await page.textContent('.card')).includes('Ongoing'));
+      assert.ok(((await page.getAttribute('.card', 'style')) || '').includes('#4E8C8A'));
+      await noSideScroll(page);
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
+    // ---- characters: also-called names found in the text, relationships, the who's-in-which-chapter table
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      await page.click('#new-story'); await page.fill('#pt', 'Cast'); await page.click('#pt-ok');
+      await page.fill('#ch-body', 'Mara met Bee at the gate.');
+      await page.click('#next-new'); await page.waitForSelector('#ch-title[placeholder="Chapter 2"]');
+      await page.fill('#ch-body', 'Nobody came.');
+      for (const name of ['Mara', 'Ben']) {
+        await page.goto(URL + '#/'); await page.click('.card'); await page.click('a.tab:has-text("Characters")');
+        await page.click('#new-char'); await page.fill('#pt', name); await page.click('#pt-ok');
+        await page.waitForSelector('[data-f="aka"]');
+      }
+      await page.fill('[data-f="aka"]', 'Bee');
+      await page.goto(URL + '#/'); await page.click('.card'); await page.click('.chapter-link >> nth=0');
+      await page.click('#cast');
+      assert.ok((await page.textContent('#sheet .warn')).includes('Mara, Ben'));
+      await page.click('#tick-named');
+      await page.waitForFunction(() => !document.querySelector('#sheet .warn') && document.querySelectorAll('#sheet [data-ch]:checked').length === 2);
+      assert.strictEqual(await page.textContent('#cast .badge'), '2');
+      await page.click('#sheet button[data-close]');
+      // a photo from her library: cropped, shrunk to a JPEG, shown instead of the initial
+      await page.goto(URL + '#/'); await page.click('.card'); await page.click('a.tab:has-text("Characters")');
+      await page.click('a.charlink:has-text("Ben")');
+      const [pc] = await Promise.all([page.waitForEvent('filechooser'), page.click('#photo')]);
+      await pc.setFiles(path.join(__dirname, '..', 'app', 'www', 'icons', 'icon-512.png'));
+      await page.waitForSelector('.char-head img.avatar');
+      const photo = await page.evaluate(() => InaraTest.state().stories[0].characters.find(c => c.name === 'Ben').photo);
+      assert.ok(photo.startsWith('data:image/jpeg;base64,') && photo.length < 150000, String(photo).slice(0, 40));
+      await page.click('#photo'); await page.click('#sheet .btn.danger');
+      await page.waitForSelector('.char-head span.avatar');
+      // relationship from Mara's page, seen from Ben's side and in the quick look
+      await page.goto(URL + '#/'); await page.click('.card'); await page.click('a.tab:has-text("Characters")');
+      await page.click('a.charlink:has-text("Mara")');
+      await page.click('#add-link'); await page.fill('#lk-label', 'older sister'); await page.click('#lk-ok');
+      await page.waitForFunction(() => document.querySelector('#links').textContent.includes('older sister'));
+      await page.click('#links a.charlink');
+      await page.waitForFunction(() => document.querySelector('header h1').textContent === 'Ben');
+      assert.ok((await page.textContent('#links')).includes('Mara: older sister'));
+      // the table: tick Ben into chapter 2, untick Mara from chapter 1
+      await page.goto(URL + '#/'); await page.click('.card'); await page.click('a.tab:has-text("Characters")');
+      await page.click('a:has-text("Who’s in which chapter")');
+      await page.waitForSelector('table.grid');
+      const ben = await page.evaluate(() => InaraTest.state().stories[0].characters.find(c => c.name === 'Ben').id);
+      const cids = await page.evaluate(() => InaraTest.state().stories[0].chapters.map(c => c.id));
+      await page.click(`.cell[data-p="${ben}"][data-c="${cids[1]}"]`);
+      await page.waitForFunction(([p, c]) => document.querySelector(`.cell[data-p="${p}"][data-c="${c}"]`).getAttribute('aria-pressed') === 'true', [ben, cids[1]]);
+      assert.deepStrictEqual(await page.evaluate(b => InaraTest.state().stories[0].characters.find(c => c.id === b).chapters.length, ben), 2);
+      await noSideScroll(page);
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
+    // ---- bringing in a story from a text file
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      const txt = 'Moonlight\n\nChapter 1: Arrival\nShe came at night.\n\nChapter 2\nMorning.\n';
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#import')]);
+      await chooser.setFiles({ name: 'Moonlight.txt', mimeType: 'text/plain', buffer: Buffer.from(txt) });
+      assert.ok((await page.textContent('#pt-hint')).includes('Found 2 chapters (5 words)'));
+      assert.strictEqual(await page.inputValue('#pt'), 'Moonlight');
+      await page.click('#pt-ok');
+      await page.waitForSelector('#chapter-list');
+      assert.deepStrictEqual(await titles(page), ['Arrival', 'Chapter 2']);
+      await page.click('.chapter-link >> nth=1');
+      await page.waitForFunction(() => document.querySelector('#ch-body') && document.querySelector('#ch-body').value === 'Morning.');
+      // a binary file is refused with a hint
+      await page.goto(URL + '#/');
+      const [ch2] = await Promise.all([page.waitForEvent('filechooser'), page.click('#import')]);
+      await ch2.setFiles({ name: 'story.docx', mimeType: 'application/octet-stream', buffer: Buffer.from([80, 75, 3, 4, 0, 1, 2, 3]) });
+      await page.getByText('save it as plain text', { exact: false }).waitFor();
+      // a Windows (not UTF-8) text file keeps its curly quotes and accents
+      const [ch3] = await Promise.all([page.waitForEvent('filechooser'), page.click('#import')]);
+      await ch3.setFiles({ name: 'Cafe.txt', mimeType: 'text/plain', buffer: Buffer.from([0x93, 0x43, 0x61, 0x66, 0xE9, 0x94, 0x20, 0x73, 0x68, 0x65, 0x20, 0x73, 0x61, 0x69, 0x64, 0x2E]) });
+      await page.click('#pt-ok');
+      await page.waitForSelector('#chapter-list');
+      assert.strictEqual(await page.evaluate(() => InaraTest.state().stories[0].chapters[0].body), '“Café” she said.');
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
+    // ---- the library can be sorted by title or status (remembered)
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      for (const [t, st] of [['beta', 'Complete'], ['Alpha', ''], ['gamma', 'Ongoing'], ['Delta 10', 'On hold']]) {
+        await page.goto(URL + '#/'); await page.click('#new-story'); await page.fill('#pt', t); await page.click('#pt-ok');
+        await page.waitForSelector('#ch-body');
+        await page.evaluate(([title, status]) => { InaraTest.state().stories.find(s => s.title === title).status = status; }, [t, st]);
+      }
+      await page.goto(URL + '#/');
+      const order = () => page.$$eval('.card-title', els => els.map(e => e.textContent));
+      assert.deepStrictEqual(await order(), ['Delta 10', 'gamma', 'Alpha', 'beta']);
+      await page.selectOption('#sort', 'title');
+      await page.waitForFunction(() => document.querySelector('.card-title').textContent === 'Alpha');
+      assert.deepStrictEqual(await order(), ['Alpha', 'beta', 'Delta 10', 'gamma']);
+      await page.selectOption('#sort', 'status');
+      await page.waitForFunction(() => document.querySelector('.card-title').textContent === 'gamma');
+      assert.deepStrictEqual(await order(), ['gamma', 'Alpha', 'Delta 10', 'beta']);
+      await page.reload(); await page.waitForSelector('html[data-ready]');
+      assert.strictEqual(await page.inputValue('#sort'), 'status');
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
+    // ---- storage trouble never loses her writing (review 2026-12-02)
+    {
+      const faults = () => {
+        window.__f = { drop: 0, failPut: null, openThrows: 0 };
+        const tx = IDBDatabase.prototype.transaction;
+        IDBDatabase.prototype.transaction = function () { if (window.__f.drop > 0) { window.__f.drop--; this.close(); } return tx.apply(this, arguments); };
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (v, k) {
+          if (window.__f.failPut && window.__f.failPut.test(String(k))) { const e = new Error('full'); e.name = 'QuotaExceededError'; throw e; }
+          return put.apply(this, arguments);
+        };
+        const open = IDBFactory.prototype.open;
+        IDBFactory.prototype.open = function () { if (window.__f.openThrows > 0) { window.__f.openThrows--; throw new Error('open failed'); } return open.apply(this, arguments); };
+      };
+      const { page, ctx, errors } = await newPage(browser, faults);
+      await page.click('#new-story'); await page.fill('#pt', 'Kept'); await page.click('#pt-ok');
+      await page.fill('#ch-body', 'First words.');
+      assert.strictEqual(await page.evaluate(() => InaraSaveNow()), '');
+      // bug: iPhone dropped the database connection while in the background; every later save failed until a relaunch
+      await page.evaluate(() => { window.__f.drop = 1; });
+      await page.fill('#ch-body', 'After the connection dropped.');
+      assert.strictEqual(await page.evaluate(() => InaraSaveNow()), '');
+      assert.strictEqual(await page.textContent('#saved'), 'Saved');
+      // bug: a failed save showed a 2.6 s toast, then "Saving…", and leaving the app didn't try again
+      await page.evaluate(() => { window.__f.failPut = /^state$/; });
+      await page.fill('#ch-body', 'Written while the phone was full.');
+      assert.ok(await page.evaluate(() => InaraSaveNow()));
+      assert.strictEqual(await page.textContent('#saved'), 'Not saved');
+      assert.strictEqual(await page.evaluate(() => InaraDirty()), true);
+      await page.click('#tools'); await page.click('#t-focus'); // focus mode hides the footer: Done says it instead
+      assert.strictEqual(await page.textContent('#unfocus'), 'Not saved');
+      await page.evaluate(() => { window.__f.failPut = null; });
+      await page.waitForFunction(() => document.querySelector('#saved').textContent === 'Saved', null, { timeout: 10000 }); // retried by itself
+      assert.strictEqual(await page.textContent('#unfocus'), 'Done');
+      await page.click('#unfocus');
+      assert.strictEqual(await page.evaluate(() => InaraDirty()), false);
+      // bug: a restore went ahead although the copy of the current library couldn't be kept
+      await page.goto(URL + '#/settings');
+      await page.evaluate(() => { window.__f.failPut = /^copy:/; });
+      const other = JSON.stringify({ app: 'Inara', notes: [], library: { stories: [{ id: 'o1', title: 'Other', chapters: [{ id: 'c1', body: 'x' }] }] } });
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#restore')]);
+      await chooser.setFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(other) });
+      await page.click('#sheet .btn.primary');
+      await page.getByText('Nothing was replaced', { exact: false }).waitFor();
+      await page.evaluate(() => { window.__f.failPut = null; });
+      await page.reload(); await page.waitForSelector('html[data-ready]');
+      await page.goto(URL + '#/');
+      assert.ok((await page.textContent('.card')).includes('Kept'));
+      assert.ok(!(await page.textContent('main')).includes('Other'));
+      // bug: pruning deleted copies kept before a restore / of damaged data after 14 days (only daily copies go)
+      await page.evaluate(() => new Promise(res => {
+        const r = indexedDB.open('inara', 1);
+        r.onsuccess = () => { const t = r.result.transaction('kv', 'readwrite'), st = t.objectStore('kv');
+          st.put({ text: 'old daily', at: 1 }, 'copy:state-2020-01-01');
+          st.put({ text: 'old tagged', at: 1 }, 'copy:state-2020-01-01-before-restore');
+          const g = st.get('state'); g.onsuccess = () => { const v = g.result; v.at = Date.now() - 864e5; st.put(v, 'state'); };
+          t.oncomplete = () => { r.result.close(); res(); }; };
+      }));
+      await page.click('.card'); await page.click('.chapter-link >> nth=0');
+      await page.fill('#ch-body', 'A new day.');
+      assert.strictEqual(await page.evaluate(() => InaraSaveNow()), '');
+      const names = (await page.evaluate(() => InaraStore.list())).map(c => c.name);
+      assert.ok(names.includes('state-2020-01-01-before-restore'), JSON.stringify(names));
+      assert.ok(!names.includes('state-2020-01-01'), JSON.stringify(names));
+      assert.deepStrictEqual(errors.filter(e => !/QuotaExceededError: full/.test(e)), []); // the injected fault itself
+      n++;
+      await ctx.close();
+
+      // bug: a library an older version saved to localStorage silently replaced the real one / fixed: kept as a copy
+      const f = await newPage(browser);
+      await f.page.click('#new-story'); await f.page.fill('#pt', 'My Novel'); await f.page.click('#pt-ok');
+      await f.page.fill('#ch-body', 'Precious words.');
+      assert.strictEqual(await f.page.evaluate(() => InaraSaveNow()), '');
+      await f.page.evaluate(() => localStorage.setItem('inara.v1:state', JSON.stringify({ text: JSON.stringify({ stories: [] }), at: Date.now() + 60000 })));
+      await f.page.reload(); await f.page.waitForSelector('html[data-ready]');
+      await f.page.goto(URL + '#/');
+      assert.ok((await f.page.textContent('.card')).includes('My Novel'));
+      assert.strictEqual(await f.page.evaluate(() => localStorage.getItem('inara.v1:state')), null);
+      assert.ok((await f.page.evaluate(() => InaraStore.list())).some(c => c.label.includes('found in older storage')));
+      // tagged copies can be deleted from Settings (daily ones can't: they expire by themselves)
+      await f.page.goto(URL + '#/settings');
+      await f.page.waitForSelector('[data-delcopy]');
+      await f.page.click('[data-delcopy]'); await f.page.click('#sheet .btn.danger');
+      await f.page.getByText('Copy deleted').waitFor();
+      assert.ok(!(await f.page.evaluate(() => InaraStore.list())).some(c => c.label.includes('found in older storage')));
+      assert.deepStrictEqual(f.errors, []);
+      await f.ctx.close();
+
+      // bug: if the database didn't open once, the app silently used localStorage and showed an empty library
+      const b = await newPage(browser, faults);
+      await b.page.click('#new-story'); await b.page.fill('#pt', 'Still here'); await b.page.click('#pt-ok');
+      await b.page.fill('#ch-body', 'Words.');
+      assert.strictEqual(await b.page.evaluate(() => InaraSaveNow()), '');
+      await b.page.evaluate(() => { sessionStorage.setItem('openThrows', '2'); });
+      await b.page.addInitScript(() => { window.__f.openThrows = +(sessionStorage.getItem('openThrows') || 0); sessionStorage.removeItem('openThrows'); });
+      await b.page.reload(); await b.page.waitForSelector('html[data-ready]');
+      await b.page.goto(URL + '#/');
+      assert.ok((await b.page.textContent('.card')).includes('Still here')); // tried again
+      assert.strictEqual(await b.page.evaluate(() => InaraStore.usingFallback()), false);
+      await b.page.evaluate(() => { sessionStorage.setItem('openThrows', '9'); });
+      await b.page.reload(); await b.page.waitForSelector('html[data-ready]');
+      await b.page.getByText('Your saved stories couldn’t be opened.').waitFor(); // warned, not an empty library
+      assert.strictEqual(await b.page.evaluate(() => InaraStore.usingFallback()), false);
+      await b.page.evaluate(() => { window.__f.openThrows = 0; });
+      await b.page.reload(); await b.page.waitForSelector('html[data-ready]');
+      assert.ok((await b.page.textContent('.card')).includes('Still here'));
+      assert.deepStrictEqual(b.errors, []);
+      n++;
+      await b.ctx.close();
+    }
+
+    // ---- a backup whose share sheet failed isn't marked as sent
+    {
+      const { page, ctx, errors } = await newPage(browser, () => {
+        navigator.canShare = d => !!(d && d.files && d.files.length);
+        navigator.share = async () => { throw new TypeError('share failed'); };
+      });
+      await page.goto(URL + '#/notes');
+      await page.fill('#note-text', 'A note');
+      await page.click('#note-save');
+      await page.click('#send-notes');
+      await page.getByText('Not marked as sent', { exact: false }).waitFor();
+      assert.ok((await page.textContent('.note .status')).includes('Not sent yet'));
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
     // ---- Home Screen app: opens without internet, and updates itself
     {
       const { page, ctx, errors } = await newPage(browser);

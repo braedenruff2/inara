@@ -179,4 +179,193 @@ t('ids are unique', () => {
   assert.strictEqual(seen.size, 5000);
 });
 
+t('words written today: net change per day, goal reached once', () => {
+  const st = C.defaults();
+  st.settings.dailyGoal = 100;
+  assert.deepStrictEqual(C.countWords(st, '2026-12-02', 60), { words: 60, goal: 100, reached: false });
+  assert.strictEqual(C.countWords(st, '2026-12-02', 45).reached, true);
+  assert.strictEqual(C.countWords(st, '2026-12-02', 5).reached, false); // only the moment it is reached
+  assert.strictEqual(C.countWords(st, '2026-12-02', -500).words, 0); // never below 0
+  assert.strictEqual(C.countWords(st, '2026-12-03', 3).words, 3); // a new day starts at 0
+  assert.strictEqual(C.wordsToday(st, '2026-12-03'), 3);
+  assert.strictEqual(C.wordsToday(st, '2026-12-04'), 0);
+  const back = C.validate(JSON.parse(JSON.stringify(st)));
+  assert.strictEqual(back.settings.dailyGoal, 100);
+  assert.deepStrictEqual(back.settings.today, { day: '2026-12-03', words: 3 });
+  assert.strictEqual(C.goalNumber('1,500 words'), 1500);
+  assert.strictEqual(C.goalNumber('-3'), 3);
+  assert.strictEqual(C.goalNumber('abc'), 0);
+  assert.strictEqual(C.goalNumber(9e9), 100000);
+  // older saves (no goals) still load, with goals off
+  const old = C.validate({ stories: [{ id: 's1', title: 'Old', chapters: [{ id: 'c1', body: 'x' }] }], settings: { theme: 'dark' } });
+  assert.strictEqual(old.stories[0].chapterGoal, 0);
+  assert.strictEqual(old.settings.dailyGoal, undefined);
+  assert.strictEqual(C.validate({ stories: [], settings: { today: { day: 'yesterday', words: 5 } } }).settings.today, undefined);
+});
+
+t('find & replace within a story, with undo', () => {
+  const st = C.defaults(), s = C.addStory(st, 'S');
+  C.updateChapter(s, s.chapters[0].id, { body: 'Anna met anna. Annabelle waved. (Anna?)' });
+  const c2 = C.addChapter(s, 'Two'); C.updateChapter(s, c2.id, { body: 'No one here.' });
+  const c3 = C.addChapter(s, 'Three'); C.updateChapter(s, c3.id, { body: 'Anna 😊 Anna' });
+  assert.strictEqual(C.findInStory(s, 'anna').length, 6); // any case, inside words too
+  assert.strictEqual(C.findInStory(s, 'Anna', { matchCase: true }).length, 5);
+  const whole = C.findInStory(s, 'anna', { wholeWord: true });
+  assert.strictEqual(whole.length, 5);
+  assert.deepStrictEqual(whole.slice(0, 2).map(f => [f.at, f.len]), [[0, 4], [9, 4]]);
+  assert.deepStrictEqual(C.findInText('Anna 😊 Anna', 'anna', { wholeWord: true }).map(f => f.at), [0, 8]);
+  assert.deepStrictEqual(C.findInStory(s, ''), []);
+  assert.strictEqual(C.findInStory(s, '(Anna?)').length, 1); // special characters are plain text
+  const before = s.chapters.map(c => c.body);
+  const r = C.replaceInStory(s, 'anna', 'Ana', { wholeWord: true });
+  assert.strictEqual(r.count, 5); assert.strictEqual(r.chapters, 2);
+  assert.strictEqual(s.chapters[0].body, 'Ana met Ana. Annabelle waved. (Ana?)');
+  assert.strictEqual(s.chapters[2].body, 'Ana 😊 Ana');
+  assert.strictEqual(C.replaceInStory(s, 'x', '$&$1', {}).count, 0);
+  const r2 = C.replaceInStory(s, 'Ana met', '$& $1 $$', {}); // replacement text is taken literally
+  assert.ok(s.chapters[0].body.startsWith('$& $1 $$ Ana.'));
+  assert.strictEqual(C.replaceUndo(s, r.undo), -1); // chapter 1 changed since: nothing put back
+  assert.ok(s.chapters[0].body.startsWith('$& $1 $$ Ana.'));
+  assert.strictEqual(C.replaceUndo(s, r2.undo), 1);
+  C.replaceUndo(s, C.replaceInStory(s, 'zzz', 'y').undo);
+  assert.strictEqual(C.replaceUndo(s, r.undo), 2);
+  assert.strictEqual(s.chapters[1].body, before[1]);
+  assert.strictEqual(s.chapters[2].body, before[2]);
+  assert.strictEqual(s.chapters[0].body, before[0]);
+  // writing after a replace is never thrown away by its Undo
+  const r3 = C.replaceInStory(s, 'Anna', 'Ann');
+  C.updateChapter(s, s.chapters[2].id, { body: s.chapters[2].body + ' New words.' });
+  assert.strictEqual(C.replaceUndo(s, r3.undo), -1);
+  assert.ok(s.chapters[2].body.endsWith('New words.'));
+});
+
+t('chapters: duplicate, split at the cursor, merge with the next (and undo)', () => {
+  const st = C.defaults(), s = C.addStory(st, 'S');
+  const c1 = s.chapters[0]; C.updateChapter(s, c1.id, { title: 'Start', body: 'One.\n\nTwo 😊 three.', notes: 'check names' });
+  const c2 = C.addChapter(s, 'End'); C.updateChapter(s, c2.id, { body: 'Last.', notes: 'fix ending' });
+  const a = C.addCharacter(s, 'Ana'), b = C.addCharacter(s, 'Ben');
+  C.setAppears(s, a.id, c1.id, true); C.setAppears(s, b.id, c2.id, true);
+  // duplicate
+  const d = C.duplicateChapter(s, c1.id);
+  assert.strictEqual(s.chapters[1], d);
+  assert.strictEqual(d.title, 'Start (copy)'); assert.strictEqual(d.body, c1.body); assert.strictEqual(d.notes, 'check names');
+  assert.ok(a.chapters.includes(d.id));
+  C.deleteChapter(s, d.id);
+  // split: the text after the cursor becomes the next chapter; empty halves are refused
+  const at = c1.body.indexOf('Two');
+  assert.strictEqual(C.splitChapter(s, c1.id, 0), null);
+  assert.strictEqual(C.splitChapter(s, c1.id, c1.body.length), null);
+  const sp = C.splitChapter(s, c1.id, at);
+  assert.strictEqual(c1.body, 'One.'); assert.strictEqual(sp.body, 'Two 😊 three.');
+  assert.strictEqual(s.chapters[1], sp); assert.ok(a.chapters.includes(sp.id));
+  // undo a split (only while both parts are unchanged)
+  const c1b = 'One.\n\nTwo 😊 three.';
+  assert.ok(!C.unsplit(s, c1.id, sp.id, 'something else entirely'));
+  assert.ok(C.unsplit(s, c1.id, sp.id, c1b));
+  assert.strictEqual(c1.body, c1b); assert.strictEqual(s.chapters.length, 2); assert.ok(!a.chapters.includes(sp.id));
+  assert.strictEqual(s.trash.filter(t => t.item.id === sp.id).length, 0);
+  const sp2 = C.splitChapter(s, c1.id, at);
+  C.updateChapter(s, sp2.id, { body: 'Two changed' });
+  assert.ok(!C.unsplit(s, c1.id, sp2.id, c1b));
+  C.updateChapter(s, sp2.id, { body: 'Two 😊 three.' });
+  // never cuts an emoji in half
+  const e = C.splitChapter(s, sp2.id, sp2.body.indexOf('😊') + 1);
+  assert.strictEqual(sp2.body, 'Two'); assert.strictEqual(e.body, '😊 three.');
+  // merge: next chapter's title + text appended, its notes and characters join, it goes to Deleted chapters
+  C.updateChapter(s, e.id, { title: '' });
+  const u = C.mergeWithNext(s, sp2.id);
+  assert.strictEqual(sp2.body, 'Two\n\n😊 three.');
+  const u2 = C.mergeWithNext(s, sp2.id);
+  assert.strictEqual(sp2.body, 'Two\n\n😊 three.\n\nEnd\n\nLast.');
+  assert.strictEqual(sp2.notes, 'fix ending'); // a split-off part starts without notes
+  assert.ok(b.chapters.includes(sp2.id));
+  assert.strictEqual(s.chapters.length, 2);
+  assert.strictEqual(C.mergeWithNext(s, sp2.id), null); // nothing after it
+  const keepAfter = sp2.body;
+  C.updateChapter(s, sp2.id, { body: keepAfter + ' typed later' });
+  assert.ok(!C.unmerge(s, u2)); // written in since: the join stays
+  C.updateChapter(s, sp2.id, { body: keepAfter });
+  assert.ok(C.unmerge(s, u2));
+  assert.strictEqual(sp2.body, 'Two\n\n😊 three.'); assert.strictEqual(sp2.notes, '');
+  assert.ok(!b.chapters.includes(sp2.id)); assert.ok(b.chapters.includes(c2.id));
+  assert.strictEqual(s.chapters[2], c2); assert.strictEqual(c2.body, 'Last.');
+  assert.ok(C.unmerge(s, u));
+  assert.deepStrictEqual(s.chapters.map(c => c.body), ['One.', 'Two', '😊 three.', 'Last.']);
+  // notes, status and cover survive a reload; old saves get none
+  s.status = 'Ongoing'; s.cover = 'teal';
+  const back = C.validate(JSON.parse(JSON.stringify(st)));
+  assert.strictEqual(back.stories[0].status, 'Ongoing'); assert.strictEqual(back.stories[0].cover, 'teal');
+  assert.strictEqual(back.stories[0].chapters[0].notes, 'check names');
+  const old = C.validate({ stories: [{ id: 's', title: 'Old', status: 'weird', cover: '#fff', chapters: [{ id: 'c', body: 'x' }] }] });
+  assert.strictEqual(old.stories[0].status, ''); assert.strictEqual(old.stories[0].cover, ''); assert.strictEqual(old.stories[0].chapters[0].notes, '');
+});
+
+t('characters: relationships both ways, names found in the text', () => {
+  const st = C.defaults(), s = C.addStory(st, 'S');
+  const ana = C.addCharacter(s, 'Ana Reyes'), ben = C.addCharacter(s, 'Ben'), rose = C.addCharacter(s, 'Rose');
+  const c1 = s.chapters[0]; C.updateChapter(s, c1.id, { body: 'Ana smiled at Benny. A rose grew.' });
+  const c2 = C.addChapter(s, ''); C.updateChapter(s, c2.id, { body: '“Bee!” Rose called. Ana-Reyes was late.' });
+  C.updateCharacter(s, ben.id, { aka: 'Bee, Mr. B' });
+  assert.deepStrictEqual(C.nameVariants(ana), ['Ana Reyes', 'Ana']);
+  assert.deepStrictEqual(C.nameVariants(ben), ['Ben', 'Bee', 'Mr. B']);
+  assert.deepStrictEqual(C.mentions(s, ana.id), [c1.id, c2.id]);
+  assert.deepStrictEqual(C.mentions(s, ben.id), [c2.id]); // "Benny" isn't Ben; "Bee" is
+  assert.deepStrictEqual(C.mentions(s, rose.id), [c2.id]); // the flower "rose" isn't Rose
+  C.setAppears(s, ana.id, c2.id, true);
+  assert.deepStrictEqual(C.namedNotTicked(s, c2.id).map(c => c.name), ['Ben', 'Rose']);
+  // relationships
+  assert.ok(C.setLink(s, ana.id, ben.id, ' sister '));
+  assert.ok(!C.setLink(s, ana.id, ana.id, 'self'));
+  assert.ok(!C.setLink(s, ana.id, 'nobody', 'x'));
+  assert.deepStrictEqual(C.linksOf(s, ana.id).map(l => [l.ch.name, l.label, l.mine]), [['Ben', 'sister', true]]);
+  assert.deepStrictEqual(C.linksOf(s, ben.id).map(l => [l.ch.name, l.label, l.mine]), [['Ana Reyes', 'sister', false]]);
+  C.setLink(s, ana.id, ben.id, 'best friend'); // replaces
+  assert.strictEqual(ana.links.length, 1); assert.strictEqual(ana.links[0].label, 'best friend');
+  C.deleteCharacter(s, ben.id);
+  assert.deepStrictEqual(C.linksOf(s, ana.id), []); // hidden while Ben is deleted
+  C.restoreFromTrash(s, ben.id);
+  assert.strictEqual(C.linksOf(s, ana.id).length, 1); // back with him
+  const back = C.validate(JSON.parse(JSON.stringify(st)));
+  const a2 = back.stories[0].characters.find(c => c.id === ana.id);
+  assert.deepStrictEqual(a2.links, [{ to: ben.id, label: 'best friend' }]);
+  assert.strictEqual(back.stories[0].characters.find(c => c.id === ben.id).aka, 'Bee, Mr. B');
+  C.setLink(s, ana.id, ben.id, '');
+  assert.deepStrictEqual(ana.links, []);
+  const old = C.validate({ stories: [{ id: 's', characters: [{ id: 'p', name: 'Old', links: [{ to: 'p', label: 'me' }, { to: 'q' }, null] }] }] });
+  assert.deepStrictEqual(old.stories[0].characters[0].links, []); assert.strictEqual(old.stories[0].characters[0].aka, '');
+});
+
+t('importing a text file: chapters split at headings', () => {
+  const txt = '﻿My Tale\r\n\r\nCHAPTER ONE: The Storm\r\nIt rained.\r\n\r\nChapter 2\nSun.\n  Chapter 3 - Home\nBack.\nEpilogue\nEnd.\nThe chapter 4 was long.\nKabanata 5\nWakas.\nChapter twenty-one\nLate.\nPart IV: Away\nGone.';
+  assert.deepStrictEqual(C.splitText(txt, 'My Tale'), [
+    { title: 'The Storm', body: 'It rained.' }, { title: '', body: 'Sun.' }, { title: 'Home', body: 'Back.' },
+    { title: 'Epilogue', body: 'End.\nThe chapter 4 was long.' }, { title: '', body: 'Wakas.' }, { title: '', body: 'Late.' },
+    { title: 'Away', body: 'Gone.' }]);
+  // text before the first heading that isn't just the title is kept as its own chapter
+  assert.deepStrictEqual(C.splitText('A note first.\nChapter 1\nGo.', 'X').map(c => c.body), ['A note first.', 'Go.']);
+  assert.deepStrictEqual(C.splitText('For my mother\nChapter 1\nGo.', 'X').map(c => c.body), ['For my mother', 'Go.']); // a dedication is kept
+  assert.deepStrictEqual(C.splitText('MOONLIGHT\nChapter 1\nGo.', 'Moonlight').map(c => c.body), ['Go.']); // the title line isn't
+  assert.deepStrictEqual(C.splitText('No headings here.\n\nJust text.'), [{ title: '', body: 'No headings here.\n\nJust text.' }]);
+  assert.deepStrictEqual(C.splitText(''), [{ title: '', body: '' }]);
+  assert.deepStrictEqual(C.splitText('Prologue\nOnce.\nChapter 1: Begin\nThen.').map(c => c.title), ['Prologue', 'Begin']);
+  const st = C.defaults(), s = C.importStory(st, txt, 'My Tale');
+  assert.strictEqual(st.stories[0], s); assert.strictEqual(s.chapters.length, 7);
+  assert.strictEqual(C.chapterLabel(s, s.chapters[1]), 'Chapter 2');
+  assert.strictEqual(C.importStory(st, '', 'Empty').chapters.length, 1);
+});
+
+t('character photo: only a small JPEG data URL is kept', () => {
+  const st = C.defaults(), s = C.addStory(st, 'S'), p = C.addCharacter(s, 'Ana');
+  const jpg = 'data:image/jpeg;base64,' + 'A'.repeat(1000);
+  assert.ok(C.setPhoto(s, p.id, jpg)); assert.strictEqual(p.photo, jpg);
+  assert.ok(!C.setPhoto(s, p.id, 'data:image/svg+xml;base64,AAAA')); // no other kinds (could carry script)
+  assert.ok(!C.setPhoto(s, p.id, 'javascript:alert(1)'));
+  assert.ok(!C.setPhoto(s, p.id, 'data:image/jpeg;base64,' + 'A'.repeat(300000)));
+  assert.strictEqual(p.photo, jpg);
+  assert.strictEqual(C.validate(JSON.parse(JSON.stringify(st))).stories[0].characters[0].photo, jpg);
+  const bad = C.validate({ stories: [{ id: 's', characters: [{ id: 'p', name: 'X', photo: '" onerror="alert(1)' }] }] });
+  assert.strictEqual(bad.stories[0].characters[0].photo, undefined);
+  assert.ok(C.setPhoto(s, p.id, '')); assert.strictEqual(p.photo, undefined);
+});
+
 console.log('unit: ' + n + ' tests passed');

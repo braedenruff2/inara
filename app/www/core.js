@@ -8,10 +8,13 @@
   var ROLES = ['Main', 'Supporting', 'Minor', 'Other'];
   var NOTE_TAGS = ['Idea', 'Feature', 'Bug', 'Wording'];
   var STATUSES = ['Draft', 'Done'];
+  var MAX_PHOTO = 200000;
+  var STORY_STATUSES = ['', 'Ongoing', 'On hold', 'Complete'];
+  var COVERS = ['', 'plum', 'rose', 'teal', 'amber', 'blue', 'green', 'red', 'slate'];
   var MAX_NOTE = 4000;
   var MAX_NOTES = 300;
   var TRASH_DAYS = 30;
-  var CHAR_FIELDS = ['name', 'role', 'age', 'look', 'personality', 'backstory', 'goals', 'notes'];
+  var CHAR_FIELDS = ['name', 'aka', 'role', 'age', 'look', 'personality', 'backstory', 'goals', 'notes'];
 
   var seq = 0;
   function newId(prefix, now) {
@@ -29,11 +32,13 @@
   }
 
   // ---------------------------------------------------------------- words
+  // letters and digits of any language (not punctuation like “ ” …)
+  var WORDCH = '\\p{L}\\p{N}\\p{M}_', HAS_WORD = /[\p{L}\p{N}]/u;
   function wordCount(text) {
     var m = String(text || '').match(/[^\s—–]+/g);
     if (!m) return 0;
     var n = 0;
-    for (var i = 0; i < m.length; i++) if (/[0-9A-Za-zÀ-￿]/.test(m[i])) n++;
+    for (var i = 0; i < m.length; i++) if (HAS_WORD.test(m[i])) n++;
     return n;
   }
   function storyWords(s) {
@@ -53,7 +58,7 @@
     now = now || new Date();
     var s = {
       id: newId('s', now), title: String(title || '').trim().slice(0, 200) || 'Untitled story',
-      blurb: '', genre: '', plot: '', created: iso(now), updated: iso(now),
+      blurb: '', genre: '', plot: '', chapterGoal: 0, status: '', cover: '', created: iso(now), updated: iso(now),
       chapters: [], characters: [], trash: []
     };
     state.stories.unshift(s);
@@ -112,7 +117,7 @@
   /* New chapter at the end, or right after the chapter `afterId`. */
   function addChapter(s, title, afterId, now) {
     now = now || new Date();
-    var c = { id: newId('c', now), title: String(title || '').slice(0, 200), body: '', status: 'Draft', created: iso(now), updated: iso(now) };
+    var c = { id: newId('c', now), title: String(title || '').slice(0, 200), body: '', notes: '', status: 'Draft', created: iso(now), updated: iso(now) };
     var at = afterId ? chapterIndex(s, afterId) + 1 : s.chapters.length;
     if (at <= 0) at = s.chapters.length;
     s.chapters.splice(at, 0, c);
@@ -148,10 +153,71 @@
     var changed = false;
     if (typeof patch.title === 'string' && patch.title !== c.title) { c.title = patch.title.slice(0, 200); changed = true; }
     if (typeof patch.body === 'string' && patch.body !== c.body) { c.body = patch.body; changed = true; }
+    if (typeof patch.notes === 'string' && patch.notes !== (c.notes || '')) { c.notes = patch.notes; changed = true; }
     if (STATUSES.indexOf(patch.status) >= 0 && patch.status !== c.status) { c.status = patch.status; changed = true; }
     if (changed) { c.updated = iso(now); touch(s, now); }
     return c;
   }
+  /* A copy of a chapter right after it ("… (copy)"), with the same characters ticked. */
+  function duplicateChapter(s, cid, now) {
+    var c = findChapter(s, cid); if (!c) return null;
+    var n = addChapter(s, c.title.trim() ? (c.title.trim() + ' (copy)').slice(0, 200) : '', cid, now);
+    n.body = c.body; n.notes = c.notes || '';
+    s.characters.forEach(function (ch) { if (ch.chapters.indexOf(cid) >= 0) ch.chapters.push(n.id); });
+    return n;
+  }
+  /* Splits a chapter at a place in its text: what follows becomes a new chapter right after it (same characters).
+     Returns the new chapter, or null if one of the two parts would be empty. */
+  function splitChapter(s, cid, at, now) {
+    var c = findChapter(s, cid); if (!c) return null;
+    at = clampIndex(at, c.body.length);
+    // never cut an emoji (surrogate pair) in half
+    if (at > 0 && at < c.body.length && /[\uD800-\uDBFF]/.test(c.body[at - 1]) && /[\uDC00-\uDFFF]/.test(c.body[at])) at--;
+    var first = c.body.slice(0, at).replace(/\s+$/, ''), rest = c.body.slice(at).replace(/^\s+/, '');
+    if (!first || !rest) return null;
+    var n = addChapter(s, '', cid, now);
+    c.body = first; c.updated = iso(now);
+    n.body = rest;
+    s.characters.forEach(function (ch) { if (ch.chapters.indexOf(cid) >= 0) ch.chapters.push(n.id); });
+    return n;
+  }
+  /* Undoes splitChapter: only while neither part was changed since (returns false otherwise). */
+  function unsplit(s, cid, newId, whole, now) {
+    var c = findChapter(s, cid), n = findChapter(s, newId);
+    if (!c || !n || chapterIndex(s, newId) !== chapterIndex(s, cid) + 1) return false;
+    var first = whole.slice(0, whole.length - n.body.length).replace(/\s+$/, '');
+    if (c.body !== first || whole.slice(whole.length - n.body.length) !== n.body || n.title || n.notes) return false;
+    s.chapters.splice(chapterIndex(s, newId), 1);
+    s.characters.forEach(function (ch) { ch.chapters = ch.chapters.filter(function (x) { return x !== newId; }); });
+    c.body = whole; c.updated = iso(now); touch(s, now);
+    return true;
+  }
+  /* Adds the next chapter's text to the end of this one; the next chapter goes to Deleted chapters. Returns what
+     unmerge() needs, or null if there is no next chapter. */
+  function mergeWithNext(s, cid, now) {
+    var c = findChapter(s, cid), i = chapterIndex(s, cid), next = s.chapters[i + 1];
+    if (!c || !next) return null;
+    var undo = { cid: cid, body: c.body, notes: c.notes || '', nextId: next.id };
+    var nb = next.title.trim() && next.body ? next.title.trim() + '\n\n' + next.body : next.body;
+    c.body = [c.body.replace(/\s+$/, ''), nb.replace(/^\s+/, '')].filter(Boolean).join('\n\n');
+    if (next.notes) c.notes = [c.notes || '', next.notes].filter(Boolean).join('\n\n');
+    undo.added = [];
+    s.characters.forEach(function (ch) { if (ch.chapters.indexOf(next.id) >= 0 && ch.chapters.indexOf(cid) < 0) { ch.chapters.push(cid); undo.added.push(ch.id); } });
+    c.updated = iso(now);
+    undo.after = c.body;
+    deleteChapter(s, next.id, now);
+    return undo;
+  }
+  function unmerge(s, undo, now) {
+    var c = findChapter(s, undo.cid); if (!c) return false;
+    if (undo.after != null && c.body !== undo.after) return false; // written in since: keep it
+    c.body = undo.body; c.notes = undo.notes; c.updated = iso(now);
+    (undo.added || []).forEach(function (pid) { var ch = findCharacter(s, pid); if (ch) ch.chapters = ch.chapters.filter(function (x) { return x !== undo.cid; }); });
+    restoreFromTrash(s, undo.nextId);
+    touch(s, now);
+    return true;
+  }
+
   /* The chapters before and after one (null at either end). */
   function neighbours(s, cid) {
     var i = chapterIndex(s, cid);
@@ -165,7 +231,7 @@
   }
   function addCharacter(s, name, role, now) {
     var ch = { id: newId('p', now), name: String(name || '').trim().slice(0, 120) || 'New character', role: ROLES.indexOf(role) >= 0 ? role : 'Main',
-      age: '', look: '', personality: '', backstory: '', goals: '', notes: '', chapters: [], created: iso(now), updated: iso(now) };
+      aka: '', age: '', look: '', personality: '', backstory: '', goals: '', notes: '', links: [], chapters: [], created: iso(now), updated: iso(now) };
     s.characters.push(ch);
     touch(s, now);
     return ch;
@@ -183,6 +249,65 @@
     if (changed) { ch.updated = iso(now); touch(s, now); }
     return ch;
   }
+  // ---------------------------------------------------------------- relationships and mentions
+  /* How one character relates to another ("sister", "rival", "falls for"); an empty label removes it. */
+  function setLink(s, fromId, toId, label) {
+    var a = findCharacter(s, fromId);
+    if (!a || !findCharacter(s, toId) || fromId === toId) return false;
+    a.links = (a.links || []).filter(function (l) { return l.to !== toId; });
+    label = String(label || '').trim().slice(0, 80);
+    if (label) a.links.push({ to: toId, label: label });
+    a.updated = iso(); touch(s);
+    return true;
+  }
+  /* Everyone linked to a character, both ways: [{ ch, label, mine }] (mine: written on this character). */
+  function linksOf(s, id) {
+    var me = findCharacter(s, id), out = [];
+    if (!me) return out;
+    (me.links || []).forEach(function (l) { var o = findCharacter(s, l.to); if (o) out.push({ ch: o, label: l.label, mine: true }); });
+    s.characters.forEach(function (o) {
+      if (o.id === id) return;
+      (o.links || []).forEach(function (l) { if (l.to === id) out.push({ ch: o, label: l.label, mine: false }); });
+    });
+    return out;
+  }
+  /* The names to look for in the text: the full name, the first name (3+ letters) and each "also called" name. */
+  function nameVariants(ch) {
+    var names = [], full = ch.name.trim();
+    function add(n) { n = n.trim(); if (n.length >= 2 && names.indexOf(n) < 0) names.push(n); }
+    if (full && full !== 'Unnamed') add(full);
+    var first = full.split(/\s+/)[0];
+    if (first && first.length >= 3 && first !== full) add(first);
+    String(ch.aka || '').split(/[,;\n]/).forEach(add);
+    return names;
+  }
+  function namedIn(text, ch) {
+    var names = nameVariants(ch);
+    if (!names.length || !text) return false;
+    var re = new RegExp('(^|[^' + WORDCH + '])(' + names.map(escRe).join('|') + ')(?=$|[^' + WORDCH + '])', 'u');
+    return re.test(text); // names are matched with their capitals ("Rose", not the flower)
+  }
+  /* Chapters whose text names the character. */
+  function mentions(s, id) {
+    var ch = findCharacter(s, id); if (!ch) return [];
+    return s.chapters.filter(function (c) { return namedIn(c.body, ch); }).map(function (c) { return c.id; });
+  }
+  /* Characters named in a chapter's text but not ticked as being in it. */
+  function namedNotTicked(s, cid) {
+    var c = findChapter(s, cid); if (!c) return [];
+    return s.characters.filter(function (ch) { return ch.chapters.indexOf(cid) < 0 && namedIn(c.body, ch); });
+  }
+
+  /* Sets or removes (empty) a character's photo: a JPEG data URL, at most ~150 KB. */
+  function setPhoto(s, id, dataUrl) {
+    var ch = findCharacter(s, id); if (!ch) return false;
+    if (!dataUrl) delete ch.photo;
+    else if (typeof dataUrl === 'string' && dataUrl.length <= MAX_PHOTO && /^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(dataUrl)) ch.photo = dataUrl;
+    else return false;
+    ch.updated = iso(); touch(s);
+    return true;
+  }
+
   /* Turns "appears in this chapter" on or off for a character. */
   function setAppears(s, charId, chapterId, on) {
     var ch = findCharacter(s, charId);
@@ -284,16 +409,123 @@
     return b + ext;
   }
 
+  // ---------------------------------------------------------------- importing a story from a text file
+  var NUMWORDS = 'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty';
+  // a line on its own like "Chapter 3", "CHAPTER THREE: The Storm", "Chapter 12 - Home", "Prologue", "Epilogue"
+  var HEADING = new RegExp('^\\s*(?:(?:chapter|kabanata|part)\\s+(?:\\d{1,4}|[ivxlc]{1,7}|(?:' + NUMWORDS + ')(?:[- ](?:' + NUMWORDS + '))?)\\b(?:\\s*[:.\\-–—]\\s*(.{0,150}))?|(prologue|epilogue|interlude)\\b(?:\\s*[:.\\-–—]\\s*(.{0,150}))?)\\s*$', 'i');
+  /* Splits a text into chapters at heading lines. Returns [{ title, body }] (one chapter if there are no headings).
+     Text before the first heading becomes its own chapter only if it isn't just the story's title/blank. */
+  function splitText(text, storyTitle) {
+    var lines = String(text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n'), out = [], cur = { title: '', lines: [] }, found = 0;
+    lines.forEach(function (ln) {
+      var m = ln.length <= 160 && HEADING.exec(ln);
+      if (m) {
+        out.push(cur); found++;
+        // "Chapter 3" alone gets no title (the app numbers chapters by where they are); a name after it is kept
+        var t = (m[1] || m[3] || '').trim(), w = m[2] ? m[2].charAt(0).toUpperCase() + m[2].slice(1).toLowerCase() : '';
+        cur = { title: (w ? w + (t ? ': ' + t : '') : t).slice(0, 200), lines: [] };
+      } else cur.lines.push(ln);
+    });
+    out.push(cur);
+    var res = out.map(function (c) { return { title: c.title, body: c.lines.join('\n').replace(/^\s*\n/, '').replace(/\s+$/, '') }; });
+    if (found) {
+      var first = res[0], head = first.body.trim();
+      // the story's title on its own before the first heading isn't a chapter (anything else is kept)
+      if (!first.title && (!head || head.toLowerCase() === String(storyTitle || '').trim().toLowerCase())) res.shift();
+    }
+    return res.filter(function (c, i) { return c.body || c.title || res.length === 1; });
+  }
+  /* A new story from a text file: chapters split at headings ("Chapter 1", "Prologue"…). */
+  function importStory(state, text, title, now) {
+    var parts = splitText(text, title);
+    var s = addStory(state, title, now);
+    s.chapters = [];
+    (parts.length ? parts : [{ title: '', body: '' }]).forEach(function (p) { var c = addChapter(s, p.title, null, now); c.body = p.body; });
+    return s;
+  }
+
+  // ---------------------------------------------------------------- writing goals
+  /* Words written today: the net change of words while she writes (deleting counts down, never below 0). */
+  function countWords(state, dayStr, delta) {
+    var st = state.settings, t = st.today && st.today.day === dayStr ? st.today : { day: dayStr, words: 0 };
+    var before = t.words;
+    t.words = Math.max(0, t.words + (Number(delta) || 0));
+    st.today = t;
+    var goal = st.dailyGoal || 0;
+    return { words: t.words, goal: goal, reached: goal > 0 && before < goal && t.words >= goal };
+  }
+  function wordsToday(state, dayStr) { var t = state.settings.today; return t && t.day === dayStr ? t.words : 0; }
+  function goalNumber(v) { v = Math.round(Number(String(v == null ? '' : v).replace(/[^0-9]/g, ''))); return isNaN(v) ? 0 : Math.max(0, Math.min(100000, v)); }
+
+  // ---------------------------------------------------------------- find & replace (within one story)
+  function escRe(t) { return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+  /* The search as a RegExp ('g'), or null for an empty search. opts: { matchCase, wholeWord } */
+  function findRe(query, opts) {
+    query = String(query || ''); opts = opts || {};
+    if (!query) return null;
+    var src = escRe(query);
+    if (opts.wholeWord) src = '(^|[^' + WORDCH + '])(' + src + ')(?=$|[^' + WORDCH + '])';
+    else src = '()(' + src + ')';
+    return new RegExp(src, 'gu' + (opts.matchCase ? '' : 'i'));
+  }
+  /* Every match: [{ cid, at, len }] in chapter order (title matches are not included: titles are short and visible). */
+  function findInText(text, query, opts) {
+    var re = findRe(query, opts), out = [], m;
+    if (!re) return out;
+    text = String(text || '');
+    while ((m = re.exec(text))) {
+      out.push({ at: m.index + m[1].length, len: m[2].length });
+      if (m[0].length === 0) re.lastIndex++;
+    }
+    return out;
+  }
+  function findInStory(s, query, opts) {
+    var out = [];
+    s.chapters.forEach(function (c) { findInText(c.body, query, opts).forEach(function (f) { out.push({ cid: c.id, at: f.at, len: f.len }); }); });
+    return out;
+  }
+  /* Replaces every match in the story's chapters. Returns { count, chapters, undo } where undo is what replaceUndo
+     needs to put the old text back. */
+  function replaceInStory(s, query, replacement, opts, now) {
+    var re = findRe(query, opts), undo = [], count = 0;
+    if (!re) return { count: 0, chapters: 0, undo: undo };
+    replacement = String(replacement == null ? '' : replacement);
+    s.chapters.forEach(function (c) {
+      var n = 0;
+      var body = c.body.replace(re, function (all, pre) { n++; return pre + replacement; });
+      if (n) { undo.push({ cid: c.id, body: c.body, after: body }); c.body = body; c.updated = iso(now); count += n; }
+    });
+    if (count) touch(s, now);
+    return { count: count, chapters: undo.length, undo: undo };
+  }
+  /* Puts the text back, but only if none of those chapters changed since the replace (else returns -1: nothing done,
+     so writing added after the replace is never thrown away). */
+  function replaceUndo(s, undo, now) {
+    var n = 0;
+    var changedSince = (undo || []).some(function (u) { var c = findChapter(s, u.cid); return u.after != null && (!c || c.body !== u.after); });
+    if (changedSince) return -1;
+    (undo || []).forEach(function (u) { var c = findChapter(s, u.cid); if (c) { c.body = u.body; c.updated = iso(now); n++; } });
+    if (n) touch(s, now);
+    return n;
+  }
+
   // ---------------------------------------------------------------- loading
   function cleanChapter(c) {
     if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !c.id) return null;
-    return { id: c.id.slice(0, 60), title: str(c.title, 200), body: str(c.body), status: STATUSES.indexOf(c.status) >= 0 ? c.status : 'Draft',
+    return { id: c.id.slice(0, 60), title: str(c.title, 200), body: str(c.body), notes: str(c.notes), status: STATUSES.indexOf(c.status) >= 0 ? c.status : 'Draft',
       created: isDate(c.created) ? c.created : iso(), updated: isDate(c.updated) ? c.updated : iso() };
   }
   function cleanCharacter(ch) {
     if (!ch || typeof ch !== 'object' || typeof ch.id !== 'string' || !ch.id) return null;
     var o = { id: ch.id.slice(0, 60) };
-    CHAR_FIELDS.forEach(function (f) { o[f] = str(ch[f], f === 'name' ? 120 : (f === 'role' || f === 'age' ? 60 : 0)); });
+    CHAR_FIELDS.forEach(function (f) { o[f] = str(ch[f], f === 'name' ? 120 : (f === 'role' || f === 'age' ? 60 : f === 'aka' ? 200 : 0)); });
+    // a small photo (picked on the phone, shrunk to a JPEG): kept only if it really is one
+    if (typeof ch.photo === 'string' && ch.photo.length <= MAX_PHOTO && /^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(ch.photo)) o.photo = ch.photo;
+    var lseen = {};
+    o.links = (Array.isArray(ch.links) ? ch.links : []).filter(function (l) {
+      if (!l || typeof l.to !== 'string' || !l.to || l.to === o.id || lseen[l.to] || typeof l.label !== 'string' || !l.label.trim()) return false;
+      return (lseen[l.to] = true);
+    }).map(function (l) { return { to: l.to.slice(0, 60), label: l.label.trim().slice(0, 80) }; });
     if (!o.name.trim()) o.name = 'Unnamed';
     if (ROLES.indexOf(o.role) < 0) o.role = 'Other';
     o.chapters = Array.isArray(ch.chapters) ? ch.chapters.filter(function (x) { return typeof x === 'string'; }) : [];
@@ -304,7 +536,8 @@
   function cleanStory(s) {
     if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id) return null;
     var o = { id: s.id.slice(0, 60), title: str(s.title, 200) || 'Untitled story', blurb: str(s.blurb), genre: str(s.genre, 120),
-      plot: str(s.plot), created: isDate(s.created) ? s.created : iso(), updated: isDate(s.updated) ? s.updated : iso(),
+      plot: str(s.plot), chapterGoal: goalNumber(s.chapterGoal), status: STORY_STATUSES.indexOf(s.status) >= 0 ? s.status : '',
+      cover: COVERS.indexOf(s.cover) >= 0 ? s.cover : '', created: isDate(s.created) ? s.created : iso(), updated: isDate(s.updated) ? s.updated : iso(),
       chapters: [], characters: [], trash: [] };
     var seen = {};
     (Array.isArray(s.chapters) ? s.chapters : []).forEach(function (c) { c = cleanChapter(c); if (c && !seen[c.id]) { seen[c.id] = 1; o.chapters.push(c); } });
@@ -345,6 +578,8 @@
     if (st.font === 'sans' || st.font === 'serif') d.settings.font = st.font;
     if (isDate(st.syncedAt)) d.settings.syncedAt = st.syncedAt;
     if (isDate(st.changedAt)) d.settings.changedAt = st.changedAt;
+    if (goalNumber(st.dailyGoal)) d.settings.dailyGoal = goalNumber(st.dailyGoal);
+    if (st.today && typeof st.today === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(st.today.day)) d.settings.today = { day: st.today.day, words: goalNumber(st.today.words) };
     return d;
   }
   /* Reads saved text; anything unreadable gives an empty library plus a flag (the screen offers the backups). */
@@ -372,7 +607,12 @@
   }
 
   var api = {
-    VERSION: VERSION, ROLES: ROLES, NOTE_TAGS: NOTE_TAGS, STATUSES: STATUSES, TRASH_DAYS: TRASH_DAYS,
+    VERSION: VERSION, ROLES: ROLES, STORY_STATUSES: STORY_STATUSES, COVERS: COVERS,
+    splitText: splitText, importStory: importStory,
+    setPhoto: setPhoto, setLink: setLink, linksOf: linksOf, nameVariants: nameVariants, mentions: mentions, namedNotTicked: namedNotTicked,
+    duplicateChapter: duplicateChapter, splitChapter: splitChapter, unsplit: unsplit, mergeWithNext: mergeWithNext, unmerge: unmerge, NOTE_TAGS: NOTE_TAGS, STATUSES: STATUSES, TRASH_DAYS: TRASH_DAYS,
+    countWords: countWords, wordsToday: wordsToday, goalNumber: goalNumber, findInText: findInText, findInStory: findInStory,
+    replaceInStory: replaceInStory, replaceUndo: replaceUndo,
     defaults: defaults, newId: newId, wordCount: wordCount, storyWords: storyWords,
     findStory: findStory, addStory: addStory, deleteStory: deleteStory, restoreStory: restoreStory, purgeOld: purgeOld, sortedStories: sortedStories,
     chapterIndex: chapterIndex, findChapter: findChapter, chapterLabel: chapterLabel, addChapter: addChapter, moveChapter: moveChapter,

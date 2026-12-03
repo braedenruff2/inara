@@ -10,7 +10,7 @@ offline, updates itself. (2 Dec: first built as an Android app; she has an iPhon
 and a paid Apple developer account, so Braeden and Kristel chose the Home Screen web app. The Android version is in
 _to_delete/android-version-2026-12-02 on the PC.)
 
-## What it does (version 0.2)
+## What it does (version 0.2, Dec 2026)
 
 - **Library**: all her stories, newest first, with a big **+ New story** button that opens chapter 1 ready to type.
 - **Chapters**: **+ New chapter**; drag a chapter by its ≡ handle to move it anywhere (the list scrolls while
@@ -23,6 +23,19 @@ _to_delete/android-version-2026-12-02 on the PC.)
   name shows their details. Search once there are more than 5.
 - **Details**: title, genre, description, plot notes; share/save the story as a text file; delete the story (30 days in
   "Recently deleted").
+- **Writing tools** (⋯ on the writing screen): find & replace across the story (whole words / capitals, Undo), "Next"
+  match, focus mode (only the text; Done brings the bars back), word goals per chapter (shown as 1,240 / 2,000) and per
+  day (words written today; a note when the goal is reached), chapter notes, split the chapter at the cursor (Undo).
+  Each chapter reopens where she left off (cursor + scroll, kept on the phone).
+- **Organising**: chapter ⋯ > Chapter notes, Duplicate, Join with the next chapter (Undo); story Details > Status
+  (Ongoing / On hold / Complete) and a cover colour, both shown on the library.
+- **Characters, more**: a photo (tap the avatar; cropped and shrunk, kept in backups); "Also called" names; names found in a chapter's text are offered for ticking (☺ sheet and the
+  character's page); relationships ("What is Mara to Ben?"), shown on both characters; a "Who's in which chapter" table.
+- **Bring in a story** (library, below the stories): a .txt file becomes a new story, split into chapters at lines like
+  "Chapter 3", "CHAPTER THREE: Title", "Kabanata 5", "Prologue" (Windows text files keep their quotes and accents).
+- **Saving safety**: a dropped database connection is reopened; a failed save shows "Not saved" and retries every few
+  seconds and when she leaves the app; updates only switch when everything is saved; a restore (or saving over stories
+  that couldn't be opened) stops if the safety copy can't be made; copies before a restore / of damaged data are kept.
 - **Notes for autopilot** (✎ on every screen): Idea / Feature / Bug / Wording + text. Status: "Not sent yet" ->
   "Sent" (included in a backup she shared) -> "Answered" (the update that handled it shows the builder's reply).
 - **Settings**: Light / Warm paper / Dark, writing text size (16-28: smaller makes the iPhone zoom), Book or Plain
