@@ -8,6 +8,7 @@
   var ROLES = ['Main', 'Supporting', 'Minor', 'Other'];
   var NOTE_TAGS = ['Idea', 'Feature', 'Bug', 'Wording'];
   var STATUSES = ['Draft', 'Done'];
+  var MAX_PHOTO = 200000;
   var STORY_STATUSES = ['', 'Ongoing', 'On hold', 'Complete'];
   var COVERS = ['', 'plum', 'rose', 'teal', 'amber', 'blue', 'green', 'red', 'slate'];
   var MAX_NOTE = 4000;
@@ -297,6 +298,16 @@
     return s.characters.filter(function (ch) { return ch.chapters.indexOf(cid) < 0 && namedIn(c.body, ch); });
   }
 
+  /* Sets or removes (empty) a character's photo: a JPEG data URL, at most ~150 KB. */
+  function setPhoto(s, id, dataUrl) {
+    var ch = findCharacter(s, id); if (!ch) return false;
+    if (!dataUrl) delete ch.photo;
+    else if (typeof dataUrl === 'string' && dataUrl.length <= MAX_PHOTO && /^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(dataUrl)) ch.photo = dataUrl;
+    else return false;
+    ch.updated = iso(); touch(s);
+    return true;
+  }
+
   /* Turns "appears in this chapter" on or off for a character. */
   function setAppears(s, charId, chapterId, on) {
     var ch = findCharacter(s, charId);
@@ -508,6 +519,8 @@
     if (!ch || typeof ch !== 'object' || typeof ch.id !== 'string' || !ch.id) return null;
     var o = { id: ch.id.slice(0, 60) };
     CHAR_FIELDS.forEach(function (f) { o[f] = str(ch[f], f === 'name' ? 120 : (f === 'role' || f === 'age' ? 60 : f === 'aka' ? 200 : 0)); });
+    // a small photo (picked on the phone, shrunk to a JPEG): kept only if it really is one
+    if (typeof ch.photo === 'string' && ch.photo.length <= MAX_PHOTO && /^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(ch.photo)) o.photo = ch.photo;
     var lseen = {};
     o.links = (Array.isArray(ch.links) ? ch.links : []).filter(function (l) {
       if (!l || typeof l.to !== 'string' || !l.to || l.to === o.id || lseen[l.to] || typeof l.label !== 'string' || !l.label.trim()) return false;
@@ -596,7 +609,7 @@
   var api = {
     VERSION: VERSION, ROLES: ROLES, STORY_STATUSES: STORY_STATUSES, COVERS: COVERS,
     splitText: splitText, importStory: importStory,
-    setLink: setLink, linksOf: linksOf, nameVariants: nameVariants, mentions: mentions, namedNotTicked: namedNotTicked,
+    setPhoto: setPhoto, setLink: setLink, linksOf: linksOf, nameVariants: nameVariants, mentions: mentions, namedNotTicked: namedNotTicked,
     duplicateChapter: duplicateChapter, splitChapter: splitChapter, unsplit: unsplit, mergeWithNext: mergeWithNext, unmerge: unmerge, NOTE_TAGS: NOTE_TAGS, STATUSES: STATUSES, TRASH_DAYS: TRASH_DAYS,
     countWords: countWords, wordsToday: wordsToday, goalNumber: goalNumber, findInText: findInText, findInStory: findInStory,
     replaceInStory: replaceInStory, replaceUndo: replaceUndo,

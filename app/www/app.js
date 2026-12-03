@@ -776,6 +776,7 @@
   function avatar(ch) {
     var h = 0; for (var i = 0; i < ch.id.length; i++) h = (h * 31 + ch.id.charCodeAt(i)) >>> 0;
     var init = (ch.name.trim()[0] || '?').toUpperCase();
+    if (ch.photo) return '<img class="avatar" src="' + ch.photo + '" alt="" aria-hidden="true">';
     return '<span class="avatar" style="background:' + COLORS[h % COLORS.length] + '" aria-hidden="true">' + esc(init) + '</span>';
   }
   function newCharacter(s) {
@@ -864,7 +865,8 @@
     }
     var mentioned = C.mentions(s, id), named = mentioned.filter(function (cid) { return ch.chapters.indexOf(cid) < 0; });
     var html = topbar({ back: '#/s/' + s.id + '/characters', title: ch.name }) + '<main class="page form">' +
-      '<div class="char-head">' + avatar(ch) + '<label class="field grow"><span>Name</span><input data-f="name" type="text" maxlength="120" value="' + esc(ch.name) + '"></label></div>' +
+      '<div class="char-head"><button type="button" class="photo-btn" id="photo" aria-label="' + (ch.photo ? 'Change or remove the photo' : 'Add a photo') + '">' + avatar(ch) + '<span class="photo-tag">' + (ch.photo ? 'Change' : '+ Photo') + '</span></button>' +
+      '<label class="field grow"><span>Name</span><input data-f="name" type="text" maxlength="120" value="' + esc(ch.name) + '"></label></div>' +
       '<label class="field"><span>Also called</span><input data-f="aka" type="text" maxlength="200" value="' + esc(ch.aka || '') + '" placeholder="Nicknames, titles: Bee, Mr. B"></label>' +
       '<label class="field"><span>Role in the story</span><select data-f="role">' + C.ROLES.map(function (r) { return '<option' + (r === ch.role ? ' selected' : '') + '>' + r + '</option>'; }).join('') + '</select></label>' +
       '<label class="field"><span>Age</span><input data-f="age" type="text" maxlength="60" value="' + esc(ch.age) + '" placeholder="e.g. 17, or “early thirties”"></label>' +
@@ -894,6 +896,13 @@
       });
     });
     $all('[data-ap]', view).forEach(function (cb) { cb.onchange = function () { C.setAppears(s, id, cb.getAttribute('data-ap'), cb.checked); changed(); }; });
+    $('#photo').onclick = function () {
+      if (!ch.photo) return pickPhoto(s, id);
+      ask(ch.name + '’s photo', '', [
+        { label: 'Choose another', primary: true, fn: function () { pickPhoto(s, id); } },
+        { label: 'Remove photo', danger: true, fn: function () { C.setPhoto(s, id, ''); changed(); renderCharacter(s, id); } },
+        { label: 'Cancel' }]);
+    };
     if ($('#tick-named')) $('#tick-named').onclick = function () {
       named.forEach(function (cid) { C.setAppears(s, id, cid, true); }); changed(); renderCharacter(s, id); toast('Ticked ' + plural(named.length, 'chapter'));
     };
@@ -907,6 +916,30 @@
     };
   }
 
+  /* A photo from her library, cropped to a square and shrunk (so it stays small in the app and in backups). */
+  function pickPhoto(s, id) {
+    var inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = 'image/*';
+    inp.onchange = function () {
+      var f = inp.files && inp.files[0];
+      if (!f) return;
+      var url = URL.createObjectURL(f), img = new Image();
+      img.onload = function () {
+        var size = 320, side = Math.min(img.naturalWidth, img.naturalHeight), cv = document.createElement('canvas');
+        cv.width = cv.height = size;
+        var g = cv.getContext('2d');
+        g.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, size, size);
+        URL.revokeObjectURL(url);
+        var data = '', q = 0.85;
+        do { data = cv.toDataURL('image/jpeg', q); q -= 0.15; } while (data.length > 150000 && q > 0.3);
+        if (!C.setPhoto(s, id, data)) { toast('Couldn’t use that picture'); return; }
+        changed(); if (location.hash === '#/s/' + s.id + '/p/' + id) renderCharacter(s, id);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); toast('Couldn’t open that picture'); };
+      img.src = url;
+    };
+    inp.click();
+  }
   function linkRows(s, id) {
     var ls = C.linksOf(s, id);
     if (!ls.length) return '<li class="row"><span class="hint">None yet.</span></li>';

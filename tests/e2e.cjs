@@ -465,6 +465,16 @@ async function noSideScroll(page) {
       await page.waitForFunction(() => !document.querySelector('#sheet .warn') && document.querySelectorAll('#sheet [data-ch]:checked').length === 2);
       assert.strictEqual(await page.textContent('#cast .badge'), '2');
       await page.click('#sheet button[data-close]');
+      // a photo from her library: cropped, shrunk to a JPEG, shown instead of the initial
+      await page.goto(URL + '#/'); await page.click('.card'); await page.click('a.tab:has-text("Characters")');
+      await page.click('a.charlink:has-text("Ben")');
+      const [pc] = await Promise.all([page.waitForEvent('filechooser'), page.click('#photo')]);
+      await pc.setFiles(path.join(__dirname, '..', 'app', 'www', 'icons', 'icon-512.png'));
+      await page.waitForSelector('.char-head img.avatar');
+      const photo = await page.evaluate(() => InaraTest.state().stories[0].characters.find(c => c.name === 'Ben').photo);
+      assert.ok(photo.startsWith('data:image/jpeg;base64,') && photo.length < 150000, String(photo).slice(0, 40));
+      await page.click('#photo'); await page.click('#sheet .btn.danger');
+      await page.waitForSelector('.char-head span.avatar');
       // relationship from Mara's page, seen from Ben's side and in the quick look
       await page.goto(URL + '#/'); await page.click('.card'); await page.click('a.tab:has-text("Characters")');
       await page.click('a.charlink:has-text("Mara")');

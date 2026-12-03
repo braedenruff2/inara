@@ -354,4 +354,18 @@ t('importing a text file: chapters split at headings', () => {
   assert.strictEqual(C.importStory(st, '', 'Empty').chapters.length, 1);
 });
 
+t('character photo: only a small JPEG data URL is kept', () => {
+  const st = C.defaults(), s = C.addStory(st, 'S'), p = C.addCharacter(s, 'Ana');
+  const jpg = 'data:image/jpeg;base64,' + 'A'.repeat(1000);
+  assert.ok(C.setPhoto(s, p.id, jpg)); assert.strictEqual(p.photo, jpg);
+  assert.ok(!C.setPhoto(s, p.id, 'data:image/svg+xml;base64,AAAA')); // no other kinds (could carry script)
+  assert.ok(!C.setPhoto(s, p.id, 'javascript:alert(1)'));
+  assert.ok(!C.setPhoto(s, p.id, 'data:image/jpeg;base64,' + 'A'.repeat(300000)));
+  assert.strictEqual(p.photo, jpg);
+  assert.strictEqual(C.validate(JSON.parse(JSON.stringify(st))).stories[0].characters[0].photo, jpg);
+  const bad = C.validate({ stories: [{ id: 's', characters: [{ id: 'p', name: 'X', photo: '" onerror="alert(1)' }] }] });
+  assert.strictEqual(bad.stories[0].characters[0].photo, undefined);
+  assert.ok(C.setPhoto(s, p.id, '')); assert.strictEqual(p.photo, undefined);
+});
+
 console.log('unit: ' + n + ' tests passed');

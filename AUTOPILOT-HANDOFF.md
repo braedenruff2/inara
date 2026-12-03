@@ -49,7 +49,10 @@ file (git rm) so it doesn't stay in the public repo / website.
   import garbled Windows text and dropped a short first line / fixed / tests. Grid taps update one square (no full
   redraw); localStorage fallback writes deletes -> library -> copies. Not done: tagged copies (before restore, damaged,
   found) are never pruned automatically; Settings > Earlier copies now has Delete for them (daily ones expire).
-- Tests: unit 18, e2e 19, all pass. Release stamp on the branch: see app/www/version.js.
+- Character photo: tap the avatar on a character's page > pick from Photos; centre-cropped to 320 px JPEG (<150 KB,
+  stored in the character, so it's in backups); validate() keeps only data:image/jpeg base64 (no SVG/other). Settings >
+  Earlier copies: Delete for tagged copies.
+- Tests: unit 19, e2e 19, all pass. Release stamp on the branch: see app/www/version.js.
 - Next: merge the branch into Desktop\inara when the PC answers (brief priority 2); then brief priorities 3-8.
 
 ## For projects\inara.md
@@ -66,7 +69,7 @@ file (git rm) so it doesn't stay in the public repo / website.
    that keeps the line being typed in the middle, quick character insert (names list above the keyboard).
 4. Organisation: parts/acts that group chapters, tags on stories, a cover image (from her photos, kept on the phone),
    sorting the library (recent / title / status).
-5. Characters: a photo per character (kept on the phone), custom fields, character arcs per chapter.
+5. Characters: custom fields, character arcs per chapter.
 6. World-building: places, items, timeline; a story bible screen.
 7. Safety: import a .txt/.docx as chapters, export as .epub/.docx; a "Not saved" banner test on a real iPhone.
 8. Bug hunting and tests per focus.md standing instructions. Not yet checked on a real iPhone: the drag on the touch
@@ -87,6 +90,7 @@ story status + cover colour, character "also called", names found in the text, r
   one, or duplicate it, all with Undo.
 - Stories get a status (Ongoing, On hold, Complete) and a cover colour, shown in the library.
 - She can bring in a story she already wrote: a text file becomes a new story, split into chapters automatically.
+- Characters can have a photo from her phone's pictures.
 - Characters: nicknames, a hint when a character is named in a chapter but not ticked (one tap to tick), relationships
   between characters, and a table of who is in which chapter.
 - Fixed: saving is much harder to break. If the iPhone drops the app's storage in the background, it reconnects; if a

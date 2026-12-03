@@ -29,7 +29,7 @@ _to_delete/android-version-2026-12-02 on the PC.)
   Each chapter reopens where she left off (cursor + scroll, kept on the phone).
 - **Organising**: chapter ⋯ > Chapter notes, Duplicate, Join with the next chapter (Undo); story Details > Status
   (Ongoing / On hold / Complete) and a cover colour, both shown on the library.
-- **Characters, more**: "Also called" names; names found in a chapter's text are offered for ticking (☺ sheet and the
+- **Characters, more**: a photo (tap the avatar; cropped and shrunk, kept in backups); "Also called" names; names found in a chapter's text are offered for ticking (☺ sheet and the
   character's page); relationships ("What is Mara to Ben?"), shown on both characters; a "Who's in which chapter" table.
 - **Bring in a story** (library, below the stories): a .txt file becomes a new story, split into chapters at lines like
   "Chapter 3", "CHAPTER THREE: Title", "Kabanata 5", "Prologue" (Windows text files keep their quotes and accents).
