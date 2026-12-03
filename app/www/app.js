@@ -261,8 +261,8 @@
     } else {
       html += '<ul class="cards" aria-label="Your stories">' + list.map(function (s) {
         var w = C.storyWords(s);
-        return '<li><a class="card" href="#/s/' + s.id + '"><span class="card-title">' + esc(s.title) + '</span>' +
-          (s.genre ? '<span class="chip">' + esc(s.genre) + '</span>' : '') +
+        return '<li><a class="card' + (s.cover ? ' cover' : '') + '" href="#/s/' + s.id + '"' + (s.cover ? ' style="--cover:' + COVER_HEX[s.cover] + '"' : '') + '><span class="card-title">' + esc(s.title) + '</span>' +
+          (s.genre ? '<span class="chip">' + esc(s.genre) + '</span> ' : '') + (s.status ? '<span class="chip status">' + esc(s.status) + '</span>' : '') +
           '<span class="meta">' + plural(s.chapters.length, 'chapter') + ' · ' + fmtWords(w) + ' · ' + esc(ago(s.updated)) + '</span>' +
           (s.blurb ? '<span class="blurb">' + esc(s.blurb.slice(0, 160)) + '</span>' : '') + '</a></li>';
       }).join('') + '</ul>';
@@ -313,7 +313,7 @@
         '<span class="handle" aria-hidden="true" title="Drag to move">≡</span>' +
         '<a class="grow chapter-link" href="#/s/' + s.id + '/c/' + c.id + '"><span class="num">' + (i + 1) + '</span>' +
         '<span class="ttl">' + esc(c.title.trim() || 'Chapter ' + (i + 1)) + '</span>' +
-        '<span class="meta">' + fmtWords(w) + (c.status === 'Done' ? ' · <span class="done">Done</span>' : '') + '</span></a>' +
+        '<span class="meta">' + fmtWords(w) + (c.status === 'Done' ? ' · <span class="done">Done</span>' : '') + (c.notes && c.notes.trim() ? ' · notes' : '') + '</span></a>' +
         '<button type="button" class="icon more" data-more="' + c.id + '" aria-label="More for ' + esc(C.chapterLabel(s, c)) + '">⋯</button></li>';
     }).join('') + '</ol>';
     html += '<p class="center meta">' + fmtWords(C.storyWords(s)) + ' in all · drag ≡ to move a chapter</p>';
@@ -338,6 +338,9 @@
       '<button type="button" class="btn" id="m-down"' + (i === n - 1 ? ' disabled' : '') + '>Move down</button>' +
       '<label class="field inline"><span>Move to place</span><select id="m-to">' + opts + '</select></label>' +
       '<button type="button" class="btn" id="m-after">New chapter after this one</button>' +
+      '<button type="button" class="btn" id="m-notes">Chapter notes' + (c.notes && c.notes.trim() ? ' ✓' : '') + '</button>' +
+      '<button type="button" class="btn" id="m-dup">Duplicate</button>' +
+      '<button type="button" class="btn" id="m-merge"' + (i === n - 1 ? ' disabled' : '') + '>Join with the next chapter</button>' +
       '<button type="button" class="btn" id="m-status">' + (c.status === 'Done' ? 'Mark as draft' : 'Mark as done') + '</button>' +
       '<button type="button" class="btn danger" id="m-del">Delete chapter</button>' +
       '</div><div class="row-buttons"><button type="button" class="btn" data-close>Close</button></div>',
@@ -352,12 +355,39 @@
       $('#m-down', p).onclick = function () { move(i + 1); };
       $('#m-to', p).onchange = function () { move(+this.value); };
       $('#m-after', p).onclick = function () { closeSheet(); var nc = C.addChapter(s, '', cid); changed(); go('#/s/' + s.id + '/c/' + nc.id); };
+      $('#m-notes', p).onclick = function () { chapterNotes(s, cid, function () { renderChapters(s); }); };
+      $('#m-dup', p).onclick = function () { closeSheet(); var d = C.duplicateChapter(s, cid); changed(); renderChapters(s); toast('Copy added as chapter ' + (C.chapterIndex(s, d.id) + 1)); };
+      $('#m-merge', p).onclick = function () { closeSheet(); joinNext(s, cid); };
       $('#m-status', p).onclick = function () { closeSheet(); C.updateChapter(s, cid, { status: c.status === 'Done' ? 'Draft' : 'Done' }); changed(); renderChapters(s); };
       $('#m-del', p).onclick = function () {
         closeSheet();
         C.deleteChapter(s, cid); changed(); renderChapters(s);
         toast('Chapter deleted', 'Undo', function () { C.restoreFromTrash(s, cid); changed(); route(); });
       };
+    });
+  }
+
+  function joinNext(s, cid) {
+    var next = s.chapters[C.chapterIndex(s, cid) + 1]; if (!next) return;
+    var c = C.findChapter(s, cid);
+    ask('Join “' + C.chapterLabel(s, next) + '” onto “' + C.chapterLabel(s, c) + '”?', 'Its text is added to the end of this chapter, and the empty chapter goes to Deleted chapters. You can undo it right after.', [
+      { label: 'Join', primary: true, fn: function () {
+        if (leaveEditor) leaveEditor();
+        var u = C.mergeWithNext(s, cid); if (!u) return;
+        changed(); route();
+        toast('Chapters joined', 'Undo', function () { if (leaveEditor) leaveEditor(); C.unmerge(s, u); changed(); route(); });
+      } }, { label: 'Cancel' }]);
+  }
+  /* Private notes for one chapter (what to fix, ideas for it): not part of the story text. */
+  function chapterNotes(s, cid, after) {
+    var c = C.findChapter(s, cid);
+    openSheet('<h2>Notes for ' + esc(C.chapterLabel(s, c)) + '</h2><p class="hint">Only for you: not part of the story text.</p>' +
+      '<label class="field"><span>Notes</span><textarea id="cn-text" rows="8" autofocus placeholder="What to fix, ideas, things to remember for this chapter…">' + esc(c.notes || '') + '</textarea></label>' +
+      '<div class="row-buttons"><button type="button" class="btn primary" id="cn-done">Done</button></div>',
+    function (p) {
+      var t = $('#cn-text', p);
+      t.addEventListener('input', function () { C.updateChapter(s, cid, { notes: t.value }); changed(); });
+      $('#cn-done', p).onclick = function () { closeSheet(); if (after) after(); };
     });
   }
 
@@ -546,13 +576,18 @@
     body.scrollTop = Math.max(0, y - body.clientHeight / 3);
   }
   function toolsSheet(s, cid) {
+    var bodyEl = $('#ch-body'), cursor = bodyEl ? bodyEl.selectionStart : 0, c = C.findChapter(s, cid);
+    var canSplit = bodyEl && cursor > 0 && bodyEl.value.slice(0, cursor).trim() && bodyEl.value.slice(cursor).trim();
     var today = C.wordsToday(state, S.day(Date.now())), goal = state.settings.dailyGoal || 0;
     openSheet('<h2>Writing tools</h2>' +
       '<p class="meta">Today: ' + fmtWords(today) + (goal ? ' of ' + goal.toLocaleString('en') + (today >= goal ? ' ✓' : '') : '') + '</p>' +
       '<div class="row-buttons">' +
       '<button type="button" class="btn" id="t-find">Find & replace</button>' +
       (lastFind ? '<button type="button" class="btn" id="t-next">Next “' + esc(lastFind.q.slice(0, 20)) + '”</button>' : '') +
-      '<button type="button" class="btn" id="t-focus">' + (focusMode ? 'Leave focus mode' : 'Focus mode') + '</button></div>' +
+      '<button type="button" class="btn" id="t-focus">' + (focusMode ? 'Leave focus mode' : 'Focus mode') + '</button>' +
+      '<button type="button" class="btn" id="t-notes">Chapter notes' + (c.notes && c.notes.trim() ? ' ✓' : '') + '</button>' +
+      '<button type="button" class="btn" id="t-split"' + (canSplit ? '' : ' disabled') + '>Split chapter at the cursor</button></div>' +
+      (canSplit ? '' : '<p class="hint">To split this chapter in two, first tap in the text where the new chapter should start.</p>') +
       '<label class="field"><span>Words per chapter in this story (goal)</span><input id="t-cgoal" type="text" inputmode="numeric" placeholder="No goal" value="' + (s.chapterGoal || '') + '"></label>' +
       '<label class="field"><span>Words per day (goal)</span><input id="t-dgoal" type="text" inputmode="numeric" placeholder="No goal" value="' + (goal || '') + '"></label>' +
       '<div class="row-buttons"><button type="button" class="btn primary" id="t-done">Done</button></div>',
@@ -569,6 +604,19 @@
       $('#t-done', p).onclick = function () { goals(); closeSheet(); };
       $('#t-find', p).onclick = function () { goals(); findSheet(s, cid); };
       $('#t-focus', p).onclick = function () { goals(); closeSheet(); setFocus(!focusMode); };
+      $('#t-notes', p).onclick = function () { goals(); chapterNotes(s, cid); };
+      $('#t-split', p).onclick = function () {
+        goals(); closeSheet();
+        if (leaveEditor) leaveEditor();
+        var before = c.body, n = C.splitChapter(s, cid, cursor);
+        if (!n) return;
+        changed(); go('#/s/' + s.id + '/c/' + n.id);
+        toast('Split: the rest is now chapter ' + (C.chapterIndex(s, n.id) + 1), 'Undo', function () {
+          if (leaveEditor) leaveEditor();
+          if (!C.unsplit(s, cid, n.id, before)) { toast('It was changed since: use “Join with the next chapter” instead'); return; }
+          changed(); go('#/s/' + s.id + '/c/' + cid);
+        });
+      };
       if ($('#t-next', p)) $('#t-next', p).onclick = function () { goals(); closeSheet(); findAgain(s, cid); };
     });
   }
@@ -678,6 +726,7 @@
   }
 
   // ---------------------------------------------------------------- characters
+  var COVER_HEX = { plum: '#8E5BB5', rose: '#C0607A', teal: '#4E8C8A', amber: '#C7843B', blue: '#5A74B8', green: '#6E9C4F', red: '#B5564E', slate: '#6B7280' };
   var COLORS = ['#8E5BB5', '#C0607A', '#4E8C8A', '#C7843B', '#5A74B8', '#6E9C4F', '#B5564E', '#7A6A9E'];
   function avatar(ch) {
     var h = 0; for (var i = 0; i < ch.id.length; i++) h = (h * 31 + ch.id.charCodeAt(i)) >>> 0;
@@ -768,6 +817,10 @@
     var html = topbar({ back: '#/', title: s.title }) + storyTabs(s, 'details') + '<main class="page form">' +
       '<label class="field"><span>Title</span><input data-f="title" type="text" maxlength="200" value="' + esc(s.title) + '"></label>' +
       '<label class="field"><span>Genre</span><input data-f="genre" type="text" maxlength="120" value="' + esc(s.genre) + '" placeholder="Romance, fantasy, mystery…"></label>' +
+      '<label class="field"><span>Status</span><select id="d-status">' + C.STORY_STATUSES.map(function (v) { return '<option value="' + v + '"' + (s.status === v ? ' selected' : '') + '>' + (v || 'Not set') + '</option>'; }).join('') + '</select></label>' +
+      '<div class="field"><span>Cover colour</span><div class="swatches" role="radiogroup" aria-label="Cover colour">' + C.COVERS.map(function (v) {
+        return '<button type="button" role="radio" class="swatch' + (v ? '' : ' none') + '" data-cover="' + v + '" aria-checked="' + (s.cover === v) + '" aria-label="' + (v || 'No colour') + '"' + (v ? ' style="background:' + COVER_HEX[v] + '"' : '') + '></button>';
+      }).join('') + '</div></div>' +
       '<label class="field"><span>Description</span><textarea data-f="blurb" rows="4" placeholder="What the story is about (like the blurb on the back of a book)">' + esc(s.blurb) + '</textarea></label>' +
       '<label class="field"><span>Plot notes and ideas</span><textarea data-f="plot" rows="8" placeholder="Outline, twists, world-building, things to remember…">' + esc(s.plot) + '</textarea></label>' +
       '<p class="meta">' + plural(s.chapters.length, 'chapter') + ' · ' + plural(s.characters.length, 'character') + ' · ' + fmtWords(C.storyWords(s)) + ' · started ' + esc(new Date(s.created).toLocaleDateString('en', { month: 'long', day: 'numeric', year: 'numeric' })) + '</p>' +
@@ -782,6 +835,13 @@
         s.updated = new Date().toISOString();
         changed();
       });
+    });
+    $('#d-status').onchange = function () { s.status = this.value; s.updated = new Date().toISOString(); changed(); };
+    $all('[data-cover]', view).forEach(function (b) {
+      b.onclick = function () {
+        s.cover = b.getAttribute('data-cover'); changed();
+        $all('[data-cover]', view).forEach(function (x) { x.setAttribute('aria-checked', String(x === b)); });
+      };
     });
     $('#export').onclick = function () { exportStory(s); };
     $('#del-story').onclick = function () {

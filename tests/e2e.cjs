@@ -392,6 +392,59 @@ async function noSideScroll(page) {
       await ctx.close();
     }
 
+    // ---- organising: chapter notes, duplicate, split at the cursor (undo), join (undo), story status + cover
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      await page.click('#new-story'); await page.fill('#pt', 'Organised'); await page.click('#pt-ok');
+      await page.fill('#ch-title', 'Opening');
+      await page.fill('#ch-body', 'Part one.\n\nPart two.');
+      // split where the cursor is
+      await page.evaluate(() => { const b = document.querySelector('#ch-body'); b.focus(); b.setSelectionRange(11, 11); b.blur(); });
+      await page.click('#tools'); await page.click('#t-split');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value === 'Part two.');
+      assert.strictEqual(await page.getAttribute('#ch-title', 'placeholder'), 'Chapter 2');
+      await page.click('#toast button'); // undo
+      await page.waitForFunction(() => document.querySelector('#ch-body').value === 'Part one.\n\nPart two.');
+      assert.strictEqual(await page.evaluate(() => InaraTest.state().stories[0].chapters.length), 1);
+      // split again, then notes on chapter 1 from the writing screen
+      await page.evaluate(() => { const b = document.querySelector('#ch-body'); b.focus(); b.setSelectionRange(11, 11); b.blur(); });
+      await page.click('#tools'); await page.click('#t-split');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value === 'Part two.');
+      await page.click('#prev');
+      await page.waitForFunction(() => document.querySelector('#ch-body').value === 'Part one.');
+      await page.click('#tools'); await page.click('#t-notes');
+      await page.fill('#cn-text', 'Make the opening stronger');
+      await page.click('#cn-done');
+      // chapter list: notes marker, duplicate, join
+      await page.click('a[aria-label="Back to chapters"]');
+      await page.waitForSelector('#chapter-list');
+      assert.ok((await page.textContent('#chapter-list li:nth-child(1) .meta')).includes('notes'));
+      await page.click('[data-more] >> nth=0'); await page.click('#m-dup');
+      await page.waitForFunction(() => document.querySelectorAll('#chapter-list li').length === 3);
+      assert.deepStrictEqual(await titles(page), ['Opening', 'Opening (copy)', 'Chapter 3']);
+      await page.click('[data-more] >> nth=1'); await page.click('#m-merge'); await page.click('#sheet .btn.primary');
+      await page.waitForFunction(() => document.querySelectorAll('#chapter-list li').length === 2);
+      assert.strictEqual(await page.evaluate(() => InaraTest.state().stories[0].chapters[1].body), 'Part one.\n\nPart two.');
+      await page.click('#toast button');
+      await page.waitForFunction(() => document.querySelectorAll('#chapter-list li').length === 3);
+      assert.strictEqual(await page.evaluate(() => InaraTest.state().stories[0].chapters[2].body), 'Part two.');
+      assert.strictEqual(await page.evaluate(() => InaraTest.state().stories[0].trash.length), 0);
+      // story status + cover colour show on the library
+      await page.click('a.tab:has-text("Details")');
+      await page.selectOption('#d-status', 'Ongoing');
+      await page.click('[data-cover="teal"]');
+      assert.strictEqual(await page.getAttribute('[data-cover="teal"]', 'aria-checked'), 'true');
+      await page.evaluate(() => InaraSaveNow());
+      await page.reload(); await page.waitForSelector('html[data-ready]');
+      await page.goto(URL + '#/');
+      assert.ok((await page.textContent('.card')).includes('Ongoing'));
+      assert.ok(((await page.getAttribute('.card', 'style')) || '').includes('#4E8C8A'));
+      await noSideScroll(page);
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
     // ---- storage trouble never loses her writing (review 2026-12-02)
     {
       const faults = () => {

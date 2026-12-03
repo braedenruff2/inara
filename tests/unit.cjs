@@ -230,4 +230,61 @@ t('find & replace within a story, with undo', () => {
   assert.strictEqual(s.chapters[2].body, before[2]);
 });
 
+t('chapters: duplicate, split at the cursor, merge with the next (and undo)', () => {
+  const st = C.defaults(), s = C.addStory(st, 'S');
+  const c1 = s.chapters[0]; C.updateChapter(s, c1.id, { title: 'Start', body: 'One.\n\nTwo 😊 three.', notes: 'check names' });
+  const c2 = C.addChapter(s, 'End'); C.updateChapter(s, c2.id, { body: 'Last.', notes: 'fix ending' });
+  const a = C.addCharacter(s, 'Ana'), b = C.addCharacter(s, 'Ben');
+  C.setAppears(s, a.id, c1.id, true); C.setAppears(s, b.id, c2.id, true);
+  // duplicate
+  const d = C.duplicateChapter(s, c1.id);
+  assert.strictEqual(s.chapters[1], d);
+  assert.strictEqual(d.title, 'Start (copy)'); assert.strictEqual(d.body, c1.body); assert.strictEqual(d.notes, 'check names');
+  assert.ok(a.chapters.includes(d.id));
+  C.deleteChapter(s, d.id);
+  // split: the text after the cursor becomes the next chapter; empty halves are refused
+  const at = c1.body.indexOf('Two');
+  assert.strictEqual(C.splitChapter(s, c1.id, 0), null);
+  assert.strictEqual(C.splitChapter(s, c1.id, c1.body.length), null);
+  const sp = C.splitChapter(s, c1.id, at);
+  assert.strictEqual(c1.body, 'One.'); assert.strictEqual(sp.body, 'Two 😊 three.');
+  assert.strictEqual(s.chapters[1], sp); assert.ok(a.chapters.includes(sp.id));
+  // undo a split (only while both parts are unchanged)
+  const c1b = 'One.\n\nTwo 😊 three.';
+  assert.ok(!C.unsplit(s, c1.id, sp.id, 'something else entirely'));
+  assert.ok(C.unsplit(s, c1.id, sp.id, c1b));
+  assert.strictEqual(c1.body, c1b); assert.strictEqual(s.chapters.length, 2); assert.ok(!a.chapters.includes(sp.id));
+  assert.strictEqual(s.trash.filter(t => t.item.id === sp.id).length, 0);
+  const sp2 = C.splitChapter(s, c1.id, at);
+  C.updateChapter(s, sp2.id, { body: 'Two changed' });
+  assert.ok(!C.unsplit(s, c1.id, sp2.id, c1b));
+  C.updateChapter(s, sp2.id, { body: 'Two 😊 three.' });
+  // never cuts an emoji in half
+  const e = C.splitChapter(s, sp2.id, sp2.body.indexOf('😊') + 1);
+  assert.strictEqual(sp2.body, 'Two'); assert.strictEqual(e.body, '😊 three.');
+  // merge: next chapter's title + text appended, its notes and characters join, it goes to Deleted chapters
+  C.updateChapter(s, e.id, { title: '' });
+  const u = C.mergeWithNext(s, sp2.id);
+  assert.strictEqual(sp2.body, 'Two\n\n😊 three.');
+  const u2 = C.mergeWithNext(s, sp2.id);
+  assert.strictEqual(sp2.body, 'Two\n\n😊 three.\n\nEnd\n\nLast.');
+  assert.strictEqual(sp2.notes, 'fix ending'); // a split-off part starts without notes
+  assert.ok(b.chapters.includes(sp2.id));
+  assert.strictEqual(s.chapters.length, 2);
+  assert.strictEqual(C.mergeWithNext(s, sp2.id), null); // nothing after it
+  assert.ok(C.unmerge(s, u2));
+  assert.strictEqual(sp2.body, 'Two\n\n😊 three.'); assert.strictEqual(sp2.notes, '');
+  assert.ok(!b.chapters.includes(sp2.id)); assert.ok(b.chapters.includes(c2.id));
+  assert.strictEqual(s.chapters[2], c2); assert.strictEqual(c2.body, 'Last.');
+  assert.ok(C.unmerge(s, u));
+  assert.deepStrictEqual(s.chapters.map(c => c.body), ['One.', 'Two', '😊 three.', 'Last.']);
+  // notes, status and cover survive a reload; old saves get none
+  s.status = 'Ongoing'; s.cover = 'teal';
+  const back = C.validate(JSON.parse(JSON.stringify(st)));
+  assert.strictEqual(back.stories[0].status, 'Ongoing'); assert.strictEqual(back.stories[0].cover, 'teal');
+  assert.strictEqual(back.stories[0].chapters[0].notes, 'check names');
+  const old = C.validate({ stories: [{ id: 's', title: 'Old', status: 'weird', cover: '#fff', chapters: [{ id: 'c', body: 'x' }] }] });
+  assert.strictEqual(old.stories[0].status, ''); assert.strictEqual(old.stories[0].cover, ''); assert.strictEqual(old.stories[0].chapters[0].notes, '');
+});
+
 console.log('unit: ' + n + ' tests passed');

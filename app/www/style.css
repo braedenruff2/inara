@@ -163,3 +163,10 @@ html[data-theme="dark"] #toast button { color: #6B3E96; }
 .editor.focus .ch-title { padding-right: 84px; }
 .editor.focus .ch-title { padding-top: calc(14px + env(safe-area-inset-top)); }
 .editor.focus .ch-body { padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
+/* story covers and status */
+.card.cover { border-left: 8px solid var(--cover); }
+.chip.status { background: var(--accent-soft); }
+.swatches { display: flex; flex-wrap: wrap; gap: 10px; }
+.swatch { width: 40px; height: 40px; border-radius: 20px; border: 2px solid var(--line); cursor: pointer; padding: 0; }
+.swatch.none { background: linear-gradient(135deg, var(--card) 45%, var(--line) 45%, var(--line) 55%, var(--card) 55%); }
+.swatch[aria-checked="true"] { outline: 3px solid var(--ink); outline-offset: 2px; }
