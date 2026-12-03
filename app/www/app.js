@@ -150,6 +150,34 @@
     };
     inp.click();
   }
+  /* A story she already wrote elsewhere (Notes, Wattpad, Word saved as text): a .txt file becomes a new story, split
+     into chapters at lines like "Chapter 3" or "Prologue". */
+  function pickImport() {
+    var inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = '.txt,.md,.text,text/plain,text/markdown';
+    inp.onchange = function () {
+      var f = inp.files && inp.files[0];
+      if (!f) return;
+      if (f.size > 20e6) { toast('That file is too big for one story'); return; }
+      var r = new FileReader();
+      r.onload = function () {
+        var text = String(r.result || '');
+        if (/^\s*[{[]/.test(text) && C.fromBackup(text)) { offerRestore(text, 'that file'); return; }
+        if (/[\u0000-\u0008]/.test(text.slice(0, 2000))) { toast('That doesn’t look like a text file. In Word or Pages, save it as plain text (.txt) first.'); return; }
+        var parts = C.splitText(text, ''), words = 0;
+        parts.forEach(function (p) { words += C.wordCount(p.body); });
+        var name = String(f.name || 'Story').replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim().slice(0, 200);
+        promptText('Bring in “' + name + '”', 'Story title', name, 'Add story', function (title) {
+          var st = C.importStory(state, text, title);
+          changed(); go('#/s/' + st.id);
+          toast('Added ' + plural(st.chapters.length, 'chapter') + ' · ' + fmtWords(words));
+        }, { hint: 'Found ' + plural(parts.length, 'chapter') + ' (' + fmtWords(words) + '). Chapters start at lines like “Chapter 3” or “Prologue”.' });
+      };
+      r.onerror = function () { toast('Couldn’t read that file'); };
+      r.readAsText(f);
+    };
+    inp.click();
+  }
   function offerRestore(text, from) {
     var s = C.fromBackup(text);
     if (!s) { toast('That isn’t an Inara backup'); return; }
@@ -192,7 +220,7 @@
   }
   function promptText(title, label, value, okLabel, fn, opts) {
     opts = opts || {};
-    openSheet('<h2>' + esc(title) + '</h2><label class="field"><span>' + esc(label) + '</span>' +
+    openSheet('<h2>' + esc(title) + '</h2>' + (opts.hint ? '<p class="hint" id="pt-hint">' + esc(opts.hint) + '</p>' : '') + '<label class="field"><span>' + esc(label) + '</span>' +
       '<input id="pt" type="text" autofocus maxlength="200" value="' + esc(value || '') + '" placeholder="' + esc(opts.placeholder || '') + '"></label>' +
       '<div class="row-buttons"><button type="button" class="btn primary" id="pt-ok">' + esc(okLabel) + '</button><button type="button" class="btn" data-close>Cancel</button></div>',
     function (p) {
@@ -267,9 +295,11 @@
           (s.blurb ? '<span class="blurb">' + esc(s.blurb.slice(0, 160)) + '</span>' : '') + '</a></li>';
       }).join('') + '</ul>';
     }
+    html += '<p class="center"><button type="button" class="linkish inline-link" id="import">Bring in a story from a text file</button></p>';
     if (state.deleted.length) html += '<p class="center"><a href="#/deleted">Recently deleted stories (' + state.deleted.length + ')</a></p>';
     html += '</main>';
     view.innerHTML = html;
+    $('#import').onclick = pickImport;
     if ($('#nudge-backup')) $('#nudge-backup').onclick = backup;
     if ($('#carry-on')) $('#carry-on').onclick = function () {
       ask('Carry on without your saved stories?', 'The version that couldn’t be opened stays in Settings › Earlier copies.', [

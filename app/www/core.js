@@ -396,6 +396,42 @@
     return b + ext;
   }
 
+  // ---------------------------------------------------------------- importing a story from a text file
+  var NUMWORDS = 'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty';
+  // a line on its own like "Chapter 3", "CHAPTER THREE: The Storm", "Chapter 12 - Home", "Prologue", "Epilogue"
+  var HEADING = new RegExp('^\\s*(?:(?:chapter|kabanata|part)\\s+(?:\\d{1,4}|[ivxlc]{1,7}|(?:' + NUMWORDS + ')(?:[- ](?:' + NUMWORDS + '))?)\\b(?:\\s*[:.\\-–—]\\s*(.{0,150}))?|(prologue|epilogue|interlude)\\b(?:\\s*[:.\\-–—]\\s*(.{0,150}))?)\\s*$', 'i');
+  /* Splits a text into chapters at heading lines. Returns [{ title, body }] (one chapter if there are no headings).
+     Text before the first heading becomes its own chapter only if it isn't just the story's title/blank. */
+  function splitText(text, storyTitle) {
+    var lines = String(text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n'), out = [], cur = { title: '', lines: [] }, found = 0;
+    lines.forEach(function (ln) {
+      var m = ln.length <= 160 && HEADING.exec(ln);
+      if (m) {
+        out.push(cur); found++;
+        // "Chapter 3" alone gets no title (the app numbers chapters by where they are); a name after it is kept
+        var t = (m[1] || m[3] || '').trim(), w = m[2] ? m[2].charAt(0).toUpperCase() + m[2].slice(1).toLowerCase() : '';
+        cur = { title: (w ? w + (t ? ': ' + t : '') : t).slice(0, 200), lines: [] };
+      } else cur.lines.push(ln);
+    });
+    out.push(cur);
+    var res = out.map(function (c) { return { title: c.title, body: c.lines.join('\n').replace(/^\s*\n/, '').replace(/\s+$/, '') }; });
+    if (found) {
+      var first = res[0], head = first.body.trim();
+      // a lone short line before the first heading is the story's title, not a chapter
+      var titleLine = head && head.indexOf('\n') < 0 && wordCount(head) <= 10 && !/[.!?…"”]$/.test(head);
+      if (!first.title && (!head || head === String(storyTitle || '').trim() || titleLine)) res.shift();
+    }
+    return res.filter(function (c, i) { return c.body || c.title || res.length === 1; });
+  }
+  /* A new story from a text file: chapters split at headings ("Chapter 1", "Prologue"…). */
+  function importStory(state, text, title, now) {
+    var parts = splitText(text, title);
+    var s = addStory(state, title, now);
+    s.chapters = [];
+    (parts.length ? parts : [{ title: '', body: '' }]).forEach(function (p) { var c = addChapter(s, p.title, null, now); c.body = p.body; });
+    return s;
+  }
+
   // ---------------------------------------------------------------- writing goals
   /* Words written today: the net change of words while she writes (deleting counts down, never below 0). */
   function countWords(state, dayStr, delta) {
@@ -554,6 +590,7 @@
 
   var api = {
     VERSION: VERSION, ROLES: ROLES, STORY_STATUSES: STORY_STATUSES, COVERS: COVERS,
+    splitText: splitText, importStory: importStory,
     setLink: setLink, linksOf: linksOf, nameVariants: nameVariants, mentions: mentions, namedNotTicked: namedNotTicked,
     duplicateChapter: duplicateChapter, splitChapter: splitChapter, unsplit: unsplit, mergeWithNext: mergeWithNext, unmerge: unmerge, NOTE_TAGS: NOTE_TAGS, STATUSES: STATUSES, TRASH_DAYS: TRASH_DAYS,
     countWords: countWords, wordsToday: wordsToday, goalNumber: goalNumber, findInText: findInText, findInStory: findInStory,

@@ -183,3 +183,4 @@ html[data-theme="dark"] #toast button { color: #6B3E96; }
 .cell.on { background: var(--accent-soft); }
 .cell.named { color: var(--soft); }
 .grid .meta { display: table-cell; }
+.inline-link { display: inline; color: var(--accent); text-decoration: underline; font: inherit; font-size: 15px; }

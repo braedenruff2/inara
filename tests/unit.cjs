@@ -322,4 +322,21 @@ t('characters: relationships both ways, names found in the text', () => {
   assert.deepStrictEqual(old.stories[0].characters[0].links, []); assert.strictEqual(old.stories[0].characters[0].aka, '');
 });
 
+t('importing a text file: chapters split at headings', () => {
+  const txt = '﻿My Tale\r\n\r\nCHAPTER ONE: The Storm\r\nIt rained.\r\n\r\nChapter 2\nSun.\n  Chapter 3 - Home\nBack.\nEpilogue\nEnd.\nThe chapter 4 was long.\nKabanata 5\nWakas.\nChapter twenty-one\nLate.\nPart IV: Away\nGone.';
+  assert.deepStrictEqual(C.splitText(txt, 'My Tale'), [
+    { title: 'The Storm', body: 'It rained.' }, { title: '', body: 'Sun.' }, { title: 'Home', body: 'Back.' },
+    { title: 'Epilogue', body: 'End.\nThe chapter 4 was long.' }, { title: '', body: 'Wakas.' }, { title: '', body: 'Late.' },
+    { title: 'Away', body: 'Gone.' }]);
+  // text before the first heading that isn't just the title is kept as its own chapter
+  assert.deepStrictEqual(C.splitText('A note first.\nChapter 1\nGo.', 'X').map(c => c.body), ['A note first.', 'Go.']);
+  assert.deepStrictEqual(C.splitText('No headings here.\n\nJust text.'), [{ title: '', body: 'No headings here.\n\nJust text.' }]);
+  assert.deepStrictEqual(C.splitText(''), [{ title: '', body: '' }]);
+  assert.deepStrictEqual(C.splitText('Prologue\nOnce.\nChapter 1: Begin\nThen.').map(c => c.title), ['Prologue', 'Begin']);
+  const st = C.defaults(), s = C.importStory(st, txt, 'My Tale');
+  assert.strictEqual(st.stories[0], s); assert.strictEqual(s.chapters.length, 7);
+  assert.strictEqual(C.chapterLabel(s, s.chapters[1]), 'Chapter 2');
+  assert.strictEqual(C.importStory(st, '', 'Empty').chapters.length, 1);
+});
+
 console.log('unit: ' + n + ' tests passed');

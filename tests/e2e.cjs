@@ -488,6 +488,29 @@ async function noSideScroll(page) {
       await ctx.close();
     }
 
+    // ---- bringing in a story from a text file
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      const txt = 'Moonlight\n\nChapter 1: Arrival\nShe came at night.\n\nChapter 2\nMorning.\n';
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#import')]);
+      await chooser.setFiles({ name: 'Moonlight_draft.txt', mimeType: 'text/plain', buffer: Buffer.from(txt) });
+      assert.ok((await page.textContent('#pt-hint')).includes('Found 2 chapters (5 words)'));
+      assert.strictEqual(await page.inputValue('#pt'), 'Moonlight draft');
+      await page.fill('#pt', 'Moonlight'); await page.click('#pt-ok');
+      await page.waitForSelector('#chapter-list');
+      assert.deepStrictEqual(await titles(page), ['Arrival', 'Chapter 2']);
+      await page.click('.chapter-link >> nth=1');
+      await page.waitForFunction(() => document.querySelector('#ch-body') && document.querySelector('#ch-body').value === 'Morning.');
+      // a binary file is refused with a hint
+      await page.goto(URL + '#/');
+      const [ch2] = await Promise.all([page.waitForEvent('filechooser'), page.click('#import')]);
+      await ch2.setFiles({ name: 'story.docx', mimeType: 'application/octet-stream', buffer: Buffer.from([80, 75, 3, 4, 0, 1, 2, 3]) });
+      await page.getByText('save it as plain text', { exact: false }).waitFor();
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
     // ---- storage trouble never loses her writing (review 2026-12-02)
     {
       const faults = () => {
