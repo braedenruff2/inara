@@ -170,3 +170,16 @@ html[data-theme="dark"] #toast button { color: #6B3E96; }
 .swatch { width: 40px; height: 40px; border-radius: 20px; border: 2px solid var(--line); cursor: pointer; padding: 0; }
 .swatch.none { background: linear-gradient(135deg, var(--card) 45%, var(--line) 45%, var(--line) 55%, var(--card) 55%); }
 .swatch[aria-checked="true"] { outline: 3px solid var(--ink); outline-offset: 2px; }
+.meta.inline { display: inline; }
+/* who's in which chapter */
+.grid-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 0 -16px; padding: 0 16px; }
+.grid { border-collapse: collapse; font-size: 14px; }
+.grid th, .grid td { border-bottom: 1px solid var(--line); padding: 0; text-align: center; min-width: 40px; height: 44px; }
+.grid thead th { color: var(--soft); font-weight: 600; }
+.grid tbody th { position: sticky; left: 0; z-index: 1; background: var(--bg); text-align: left; padding-right: 10px; max-width: 120px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid tbody th a { color: var(--ink); text-decoration: none; font-weight: 600; }
+.grid .corner { position: sticky; left: 0; background: var(--bg); }
+.cell { width: 40px; height: 40px; border: 0; border-radius: 10px; background: transparent; color: var(--accent); font-size: 20px; cursor: pointer; }
+.cell.on { background: var(--accent-soft); }
+.cell.named { color: var(--soft); }
+.grid .meta { display: table-cell; }

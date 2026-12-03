@@ -694,7 +694,9 @@
         { label: 'Add a character', primary: true, fn: function () { newCharacter(s); } }, { label: 'Close' }]);
       return;
     }
+    var named = C.namedNotTicked(s, cid);
     openSheet('<h2>Who’s in this chapter?</h2><p class="hint">Tick the characters who appear here. Tap a name to see their details.</p>' +
+      (named.length ? '<div class="warn">Named in this chapter: ' + named.map(function (ch) { return esc(ch.name); }).join(', ') + ' <button type="button" class="btn small" id="tick-named">Tick ' + (named.length === 1 ? 'them' : 'all ' + named.length) + '</button></div>' : '') +
       '<ul class="rows">' + s.characters.map(function (ch) {
         var on = ch.chapters.indexOf(cid) >= 0;
         return '<li class="row"><input type="checkbox" id="cb-' + ch.id + '" data-ch="' + ch.id + '"' + (on ? ' checked' : '') + ' aria-label="' + esc(ch.name) + ' is in this chapter">' +
@@ -703,6 +705,7 @@
     function (p) {
       $all('[data-ch]', p).forEach(function (cb) { cb.onchange = function () { C.setAppears(s, cb.getAttribute('data-ch'), cid, cb.checked); changed(); castBadge(s, cid); }; });
       $all('[data-peek]', p).forEach(function (b) { b.onclick = function () { peekCharacter(s, b.getAttribute('data-peek'), cid); }; });
+      if ($('#tick-named', p)) $('#tick-named', p).onclick = function () { named.forEach(function (ch) { C.setAppears(s, ch.id, cid, true); }); changed(); castBadge(s, cid); castSheet(s, cid); };
     });
   }
   function castBadge(s, cid) {
@@ -714,10 +717,11 @@
   }
   function peekCharacter(s, id, cid) {
     var ch = C.findCharacter(s, id);
-    var parts = [['Age', ch.age], ['Looks', ch.look], ['Personality', ch.personality], ['Backstory', ch.backstory], ['Wants', ch.goals], ['Notes', ch.notes]]
+    var parts = [['Also called', ch.aka], ['Age', ch.age], ['Looks', ch.look], ['Personality', ch.personality], ['Backstory', ch.backstory], ['Wants', ch.goals], ['Notes', ch.notes]]
       .filter(function (x) { return x[1] && x[1].trim(); });
     openSheet('<h2>' + avatar(ch) + ' ' + esc(ch.name) + '</h2><p class="meta">' + esc(ch.role) + '</p>' +
       (parts.length ? parts.map(function (x) { return '<h3>' + x[0] + '</h3><p class="pre">' + esc(x[1]) + '</p>'; }).join('') : '<p class="hint">No details yet.</p>') +
+      (C.linksOf(s, id).length ? '<h3>Relationships</h3><p>' + C.linksOf(s, id).map(function (l) { return '<b>' + esc(l.ch.name) + '</b> · ' + esc((l.mine ? ch : l.ch).name) + ': ' + esc(l.label); }).join('<br>') + '</p>' : '') +
       '<div class="row-buttons"><button type="button" class="btn" id="pk-back">Back</button><a class="btn" href="#/s/' + s.id + '/p/' + id + '" id="pk-edit">Edit</a></div>',
     function (p) {
       $('#pk-back', p).onclick = function () { castSheet(s, cid); };
@@ -743,7 +747,8 @@
   function renderCharacters(s) {
     var q = renderCharacters.q || '';
     var html = topbar({ back: '#/', title: s.title }) + storyTabs(s, 'characters') + '<main class="page">' +
-      '<button type="button" class="btn primary big" id="new-char">+ New character</button>';
+      '<button type="button" class="btn primary big" id="new-char">+ New character</button>' +
+      (s.characters.length && s.chapters.length ? '<p class="center"><a href="#/s/' + s.id + '/grid">Who’s in which chapter (table)</a></p>' : '');
     if (s.characters.length > 5) html += '<input type="search" id="char-q" class="search" placeholder="Find a character" value="' + esc(q) + '" aria-label="Find a character">';
     var groups = C.groupedCharacters(s);
     if (!groups.length) html += '<div class="empty"><p>Keep your cast in one place: who they are, how they look, what they want, and which chapters they’re in.</p></div>';
@@ -772,14 +777,50 @@
       qi.oninput = filter; filter();
     }
   }
+  /* A table: characters down the side, chapters across; tap a cell to tick or untick. ◦ = named in the text but not
+     ticked. Wide stories scroll sideways inside the table only. */
+  function renderGrid(s) {
+    var chs = s.characters, cs = s.chapters;
+    var named = {};
+    chs.forEach(function (ch) { C.mentions(s, ch.id).forEach(function (cid) { named[ch.id + '|' + cid] = 1; }); });
+    var html = topbar({ back: '#/s/' + s.id + '/characters', title: 'Who’s in which chapter' }) + '<main class="page">' +
+      '<p class="hint">Tap a square to tick or untick. ● in the chapter · ◦ named in the text but not ticked.</p>';
+    if (!chs.length || !cs.length) html += '<p class="empty">Add characters and chapters first.</p>';
+    else {
+      html += '<div class="grid-wrap"><table class="grid"><thead><tr><th scope="col" class="corner"></th>' +
+        cs.map(function (c, i) { return '<th scope="col" title="' + esc(C.chapterLabel(s, c)) + '">' + (i + 1) + '</th>'; }).join('') + '<th scope="col">All</th></tr></thead><tbody>' +
+        chs.map(function (ch) {
+          return '<tr><th scope="row"><a href="#/s/' + s.id + '/p/' + ch.id + '">' + esc(ch.name) + '</a></th>' + cs.map(function (c, i) {
+            var on = ch.chapters.indexOf(c.id) >= 0, nm = !on && named[ch.id + '|' + c.id];
+            return '<td><button type="button" class="cell' + (on ? ' on' : nm ? ' named' : '') + '" data-p="' + ch.id + '" data-c="' + c.id + '" aria-pressed="' + on + '" aria-label="' + esc(ch.name) + ' in chapter ' + (i + 1) + '">' + (on ? '●' : nm ? '◦' : '') + '</button></td>';
+          }).join('') + '<td class="meta">' + ch.chapters.length + '</td></tr>';
+        }).join('') +
+        '<tr><th scope="row" class="meta">Characters</th>' + cs.map(function (c) { return '<td class="meta">' + C.charactersIn(s, c.id).length + '</td>'; }).join('') + '<td></td></tr>' +
+        '</tbody></table></div>';
+    }
+    html += '</main>';
+    view.innerHTML = html;
+    $all('.cell', view).forEach(function (b) {
+      b.onclick = function () {
+        var pid = b.getAttribute('data-p'), cid = b.getAttribute('data-c'), on = b.getAttribute('aria-pressed') !== 'true';
+        C.setAppears(s, pid, cid, on); changed();
+        var wrap = $('.grid-wrap'), x = wrap ? wrap.scrollLeft : 0, y = window.scrollY;
+        renderGrid(s);
+        if ($('.grid-wrap')) $('.grid-wrap').scrollLeft = x;
+        window.scrollTo(0, y);
+      };
+    });
+  }
   function renderCharacter(s, id) {
     var ch = C.findCharacter(s, id);
     if (!ch) { go('#/s/' + s.id + '/characters'); return; }
     function area(f, label, hint) {
       return '<label class="field"><span>' + label + '</span><textarea data-f="' + f + '" rows="3" placeholder="' + esc(hint) + '">' + esc(ch[f]) + '</textarea></label>';
     }
+    var mentioned = C.mentions(s, id), named = mentioned.filter(function (cid) { return ch.chapters.indexOf(cid) < 0; });
     var html = topbar({ back: '#/s/' + s.id + '/characters', title: ch.name }) + '<main class="page form">' +
       '<div class="char-head">' + avatar(ch) + '<label class="field grow"><span>Name</span><input data-f="name" type="text" maxlength="120" value="' + esc(ch.name) + '"></label></div>' +
+      '<label class="field"><span>Also called</span><input data-f="aka" type="text" maxlength="200" value="' + esc(ch.aka || '') + '" placeholder="Nicknames, titles: Bee, Mr. B"></label>' +
       '<label class="field"><span>Role in the story</span><select data-f="role">' + C.ROLES.map(function (r) { return '<option' + (r === ch.role ? ' selected' : '') + '>' + r + '</option>'; }).join('') + '</select></label>' +
       '<label class="field"><span>Age</span><input data-f="age" type="text" maxlength="60" value="' + esc(ch.age) + '" placeholder="e.g. 17, or “early thirties”"></label>' +
       area('look', 'How they look', 'Hair, eyes, height, style, scars…') +
@@ -787,9 +828,13 @@
       area('backstory', 'Backstory', 'Where they come from, what happened to them') +
       area('goals', 'What they want', 'Their goal, and what stands in the way') +
       area('notes', 'Other notes', 'Relationships, quotes, ideas…') +
+      '<h2 class="group">Relationships</h2><ul class="rows" id="links">' + linkRows(s, id) + '</ul>' +
+      (s.characters.length > 1 ? '<button type="button" class="btn small" id="add-link">+ Add a relationship</button>' : '<p class="hint">Add more characters to note how they’re related.</p>') +
       '<h2 class="group">In these chapters</h2>' +
+      (named.length ? '<div class="warn" id="named">Named in ' + plural(named.length, 'chapter') + ' that aren’t ticked. <button type="button" class="btn small" id="tick-named">Tick ' + (named.length === 1 ? 'it' : 'them') + '</button></div>' : '') +
       (s.chapters.length ? '<ul class="rows">' + s.chapters.map(function (c, i) {
-        return '<li class="row"><label class="check grow"><input type="checkbox" data-ap="' + c.id + '"' + (ch.chapters.indexOf(c.id) >= 0 ? ' checked' : '') + '> ' + (i + 1) + '. ' + esc(c.title.trim() || 'Chapter ' + (i + 1)) + '</label></li>';
+        return '<li class="row"><label class="check grow"><input type="checkbox" data-ap="' + c.id + '"' + (ch.chapters.indexOf(c.id) >= 0 ? ' checked' : '') + '> ' + (i + 1) + '. ' + esc(c.title.trim() || 'Chapter ' + (i + 1)) +
+          (mentioned.indexOf(c.id) >= 0 ? ' <span class="meta inline">named here</span>' : '') + '</label></li>';
       }).join('') + '</ul>' : '<p class="hint">No chapters yet.</p>') +
       '<div class="row-buttons"><button type="button" class="btn small" id="ch-up">Move up</button><button type="button" class="btn small" id="ch-down">Move down</button>' +
       '<button type="button" class="btn small danger" id="ch-del">Delete character</button></div>' +
@@ -804,12 +849,46 @@
       });
     });
     $all('[data-ap]', view).forEach(function (cb) { cb.onchange = function () { C.setAppears(s, id, cb.getAttribute('data-ap'), cb.checked); changed(); }; });
+    if ($('#tick-named')) $('#tick-named').onclick = function () {
+      named.forEach(function (cid) { C.setAppears(s, id, cid, true); }); changed(); renderCharacter(s, id); toast('Ticked ' + plural(named.length, 'chapter'));
+    };
+    if ($('#add-link')) $('#add-link').onclick = function () { linkSheet(s, id); };
+    wireLinks(s, id);
     $('#ch-up').onclick = function () { toast(C.moveCharacter(s, id, -1) ? (changed(), 'Moved up in ' + ch.role) : 'Already first in ' + ch.role); };
     $('#ch-down').onclick = function () { toast(C.moveCharacter(s, id, 1) ? (changed(), 'Moved down in ' + ch.role) : 'Already last in ' + ch.role); };
     $('#ch-del').onclick = function () {
       C.deleteCharacter(s, id); changed(); go('#/s/' + s.id + '/characters');
       toast(ch.name + ' deleted', 'Undo', function () { C.restoreFromTrash(s, id); changed(); route(); });
     };
+  }
+
+  function linkRows(s, id) {
+    var ls = C.linksOf(s, id);
+    if (!ls.length) return '<li class="row"><span class="hint">None yet.</span></li>';
+    return ls.map(function (l) {
+      return '<li class="row"><a class="grow charlink" href="#/s/' + s.id + '/p/' + l.ch.id + '">' + avatar(l.ch) + '<span><b>' + esc(l.ch.name) + '</b><span class="meta">' +
+        esc((l.mine ? C.findCharacter(s, id) : l.ch).name) + ': ' + esc(l.label) + '</span></span></a>' +
+        (l.mine ? '<button type="button" class="icon" data-link="' + l.ch.id + '" aria-label="Change how they’re related to ' + esc(l.ch.name) + '">⋯</button>' : '') + '</li>';
+    }).join('');
+  }
+  function wireLinks(s, id) { $all('[data-link]', view).forEach(function (b) { b.onclick = function () { linkSheet(s, id, b.getAttribute('data-link')); }; }); }
+  function linkSheet(s, id, toId) {
+    var me = C.findCharacter(s, id), cur = toId ? (me.links || []).filter(function (l) { return l.to === toId; })[0] : null;
+    var others = s.characters.filter(function (o) { return o.id !== id; });
+    openSheet('<h2>' + esc(me.name) + ' and…</h2>' +
+      '<label class="field"><span>Who</span><select id="lk-to">' + others.map(function (o) { return '<option value="' + o.id + '"' + (o.id === toId ? ' selected' : '') + '>' + esc(o.name) + '</option>'; }).join('') + '</select></label>' +
+      '<label class="field"><span>What is ' + esc(me.name) + ' to them?</span><input id="lk-label" type="text" maxlength="80" value="' + esc(cur ? cur.label : '') + '" placeholder="older sister, best friend, rival, secretly in love…" autofocus></label>' +
+      '<div class="row-buttons"><button type="button" class="btn primary" id="lk-ok">Save</button>' + (cur ? '<button type="button" class="btn danger" id="lk-del">Remove</button>' : '') + '<button type="button" class="btn" data-close>Cancel</button></div>',
+    function (p) {
+      function done() { changed(); closeSheet(); var ul = $('#links'); if (ul) { ul.innerHTML = linkRows(s, id); wireLinks(s, id); } }
+      $('#lk-ok', p).onclick = function () {
+        var to = $('#lk-to', p).value, label = $('#lk-label', p).value.trim();
+        if (!label) { $('#lk-label', p).focus(); return; }
+        if (toId && to !== toId) C.setLink(s, id, toId, '');
+        C.setLink(s, id, to, label); done();
+      };
+      if ($('#lk-del', p)) $('#lk-del', p).onclick = function () { C.setLink(s, id, toId, ''); done(); };
+    });
   }
 
   // ---------------------------------------------------------------- story details
@@ -1032,6 +1111,7 @@
       if (rest === 'characters') return renderCharacters(s);
       if (rest === 'details') return renderDetails(s);
       if (rest === 'trash') return renderStoryTrash(s);
+      if (rest === 'grid') return renderGrid(s);
       if ((mm = rest.match(/^c\/(.+)$/))) return renderEditor(s, mm[1]);
       if ((mm = rest.match(/^p\/(.+)$/))) return renderCharacter(s, mm[1]);
       return renderChapters(s);

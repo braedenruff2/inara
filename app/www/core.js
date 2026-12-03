@@ -13,7 +13,7 @@
   var MAX_NOTE = 4000;
   var MAX_NOTES = 300;
   var TRASH_DAYS = 30;
-  var CHAR_FIELDS = ['name', 'role', 'age', 'look', 'personality', 'backstory', 'goals', 'notes'];
+  var CHAR_FIELDS = ['name', 'aka', 'role', 'age', 'look', 'personality', 'backstory', 'goals', 'notes'];
 
   var seq = 0;
   function newId(prefix, now) {
@@ -31,11 +31,13 @@
   }
 
   // ---------------------------------------------------------------- words
+  // letters and digits of any language (not punctuation like “ ” …)
+  var WORDCH = '\\p{L}\\p{N}\\p{M}_', HAS_WORD = /[\p{L}\p{N}]/u;
   function wordCount(text) {
     var m = String(text || '').match(/[^\s—–]+/g);
     if (!m) return 0;
     var n = 0;
-    for (var i = 0; i < m.length; i++) if (/[0-9A-Za-zÀ-￿]/.test(m[i])) n++;
+    for (var i = 0; i < m.length; i++) if (HAS_WORD.test(m[i])) n++;
     return n;
   }
   function storyWords(s) {
@@ -226,7 +228,7 @@
   }
   function addCharacter(s, name, role, now) {
     var ch = { id: newId('p', now), name: String(name || '').trim().slice(0, 120) || 'New character', role: ROLES.indexOf(role) >= 0 ? role : 'Main',
-      age: '', look: '', personality: '', backstory: '', goals: '', notes: '', chapters: [], created: iso(now), updated: iso(now) };
+      aka: '', age: '', look: '', personality: '', backstory: '', goals: '', notes: '', links: [], chapters: [], created: iso(now), updated: iso(now) };
     s.characters.push(ch);
     touch(s, now);
     return ch;
@@ -244,6 +246,55 @@
     if (changed) { ch.updated = iso(now); touch(s, now); }
     return ch;
   }
+  // ---------------------------------------------------------------- relationships and mentions
+  /* How one character relates to another ("sister", "rival", "falls for"); an empty label removes it. */
+  function setLink(s, fromId, toId, label) {
+    var a = findCharacter(s, fromId);
+    if (!a || !findCharacter(s, toId) || fromId === toId) return false;
+    a.links = (a.links || []).filter(function (l) { return l.to !== toId; });
+    label = String(label || '').trim().slice(0, 80);
+    if (label) a.links.push({ to: toId, label: label });
+    a.updated = iso(); touch(s);
+    return true;
+  }
+  /* Everyone linked to a character, both ways: [{ ch, label, mine }] (mine: written on this character). */
+  function linksOf(s, id) {
+    var me = findCharacter(s, id), out = [];
+    if (!me) return out;
+    (me.links || []).forEach(function (l) { var o = findCharacter(s, l.to); if (o) out.push({ ch: o, label: l.label, mine: true }); });
+    s.characters.forEach(function (o) {
+      if (o.id === id) return;
+      (o.links || []).forEach(function (l) { if (l.to === id) out.push({ ch: o, label: l.label, mine: false }); });
+    });
+    return out;
+  }
+  /* The names to look for in the text: the full name, the first name (3+ letters) and each "also called" name. */
+  function nameVariants(ch) {
+    var names = [], full = ch.name.trim();
+    function add(n) { n = n.trim(); if (n.length >= 2 && names.indexOf(n) < 0) names.push(n); }
+    if (full && full !== 'Unnamed') add(full);
+    var first = full.split(/\s+/)[0];
+    if (first && first.length >= 3 && first !== full) add(first);
+    String(ch.aka || '').split(/[,;\n]/).forEach(add);
+    return names;
+  }
+  function namedIn(text, ch) {
+    var names = nameVariants(ch);
+    if (!names.length || !text) return false;
+    var re = new RegExp('(^|[^' + WORDCH + '])(' + names.map(escRe).join('|') + ')(?=$|[^' + WORDCH + '])', 'u');
+    return re.test(text); // names are matched with their capitals ("Rose", not the flower)
+  }
+  /* Chapters whose text names the character. */
+  function mentions(s, id) {
+    var ch = findCharacter(s, id); if (!ch) return [];
+    return s.chapters.filter(function (c) { return namedIn(c.body, ch); }).map(function (c) { return c.id; });
+  }
+  /* Characters named in a chapter's text but not ticked as being in it. */
+  function namedNotTicked(s, cid) {
+    var c = findChapter(s, cid); if (!c) return [];
+    return s.characters.filter(function (ch) { return ch.chapters.indexOf(cid) < 0 && namedIn(c.body, ch); });
+  }
+
   /* Turns "appears in this chapter" on or off for a character. */
   function setAppears(s, charId, chapterId, on) {
     var ch = findCharacter(s, charId);
@@ -365,9 +416,9 @@
     query = String(query || ''); opts = opts || {};
     if (!query) return null;
     var src = escRe(query);
-    if (opts.wholeWord) src = '(^|[^0-9A-Za-zÀ-￿_])(' + src + ')(?=$|[^0-9A-Za-zÀ-￿_])';
+    if (opts.wholeWord) src = '(^|[^' + WORDCH + '])(' + src + ')(?=$|[^' + WORDCH + '])';
     else src = '()(' + src + ')';
-    return new RegExp(src, 'g' + (opts.matchCase ? '' : 'i'));
+    return new RegExp(src, 'gu' + (opts.matchCase ? '' : 'i'));
   }
   /* Every match: [{ cid, at, len }] in chapter order (title matches are not included: titles are short and visible). */
   function findInText(text, query, opts) {
@@ -415,7 +466,12 @@
   function cleanCharacter(ch) {
     if (!ch || typeof ch !== 'object' || typeof ch.id !== 'string' || !ch.id) return null;
     var o = { id: ch.id.slice(0, 60) };
-    CHAR_FIELDS.forEach(function (f) { o[f] = str(ch[f], f === 'name' ? 120 : (f === 'role' || f === 'age' ? 60 : 0)); });
+    CHAR_FIELDS.forEach(function (f) { o[f] = str(ch[f], f === 'name' ? 120 : (f === 'role' || f === 'age' ? 60 : f === 'aka' ? 200 : 0)); });
+    var lseen = {};
+    o.links = (Array.isArray(ch.links) ? ch.links : []).filter(function (l) {
+      if (!l || typeof l.to !== 'string' || !l.to || l.to === o.id || lseen[l.to] || typeof l.label !== 'string' || !l.label.trim()) return false;
+      return (lseen[l.to] = true);
+    }).map(function (l) { return { to: l.to.slice(0, 60), label: l.label.trim().slice(0, 80) }; });
     if (!o.name.trim()) o.name = 'Unnamed';
     if (ROLES.indexOf(o.role) < 0) o.role = 'Other';
     o.chapters = Array.isArray(ch.chapters) ? ch.chapters.filter(function (x) { return typeof x === 'string'; }) : [];
@@ -498,6 +554,7 @@
 
   var api = {
     VERSION: VERSION, ROLES: ROLES, STORY_STATUSES: STORY_STATUSES, COVERS: COVERS,
+    setLink: setLink, linksOf: linksOf, nameVariants: nameVariants, mentions: mentions, namedNotTicked: namedNotTicked,
     duplicateChapter: duplicateChapter, splitChapter: splitChapter, unsplit: unsplit, mergeWithNext: mergeWithNext, unmerge: unmerge, NOTE_TAGS: NOTE_TAGS, STATUSES: STATUSES, TRASH_DAYS: TRASH_DAYS,
     countWords: countWords, wordsToday: wordsToday, goalNumber: goalNumber, findInText: findInText, findInStory: findInStory,
     replaceInStory: replaceInStory, replaceUndo: replaceUndo,

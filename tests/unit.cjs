@@ -287,4 +287,39 @@ t('chapters: duplicate, split at the cursor, merge with the next (and undo)', ()
   assert.strictEqual(old.stories[0].status, ''); assert.strictEqual(old.stories[0].cover, ''); assert.strictEqual(old.stories[0].chapters[0].notes, '');
 });
 
+t('characters: relationships both ways, names found in the text', () => {
+  const st = C.defaults(), s = C.addStory(st, 'S');
+  const ana = C.addCharacter(s, 'Ana Reyes'), ben = C.addCharacter(s, 'Ben'), rose = C.addCharacter(s, 'Rose');
+  const c1 = s.chapters[0]; C.updateChapter(s, c1.id, { body: 'Ana smiled at Benny. A rose grew.' });
+  const c2 = C.addChapter(s, ''); C.updateChapter(s, c2.id, { body: '“Bee!” Rose called. Ana-Reyes was late.' });
+  C.updateCharacter(s, ben.id, { aka: 'Bee, Mr. B' });
+  assert.deepStrictEqual(C.nameVariants(ana), ['Ana Reyes', 'Ana']);
+  assert.deepStrictEqual(C.nameVariants(ben), ['Ben', 'Bee', 'Mr. B']);
+  assert.deepStrictEqual(C.mentions(s, ana.id), [c1.id, c2.id]);
+  assert.deepStrictEqual(C.mentions(s, ben.id), [c2.id]); // "Benny" isn't Ben; "Bee" is
+  assert.deepStrictEqual(C.mentions(s, rose.id), [c2.id]); // the flower "rose" isn't Rose
+  C.setAppears(s, ana.id, c2.id, true);
+  assert.deepStrictEqual(C.namedNotTicked(s, c2.id).map(c => c.name), ['Ben', 'Rose']);
+  // relationships
+  assert.ok(C.setLink(s, ana.id, ben.id, ' sister '));
+  assert.ok(!C.setLink(s, ana.id, ana.id, 'self'));
+  assert.ok(!C.setLink(s, ana.id, 'nobody', 'x'));
+  assert.deepStrictEqual(C.linksOf(s, ana.id).map(l => [l.ch.name, l.label, l.mine]), [['Ben', 'sister', true]]);
+  assert.deepStrictEqual(C.linksOf(s, ben.id).map(l => [l.ch.name, l.label, l.mine]), [['Ana Reyes', 'sister', false]]);
+  C.setLink(s, ana.id, ben.id, 'best friend'); // replaces
+  assert.strictEqual(ana.links.length, 1); assert.strictEqual(ana.links[0].label, 'best friend');
+  C.deleteCharacter(s, ben.id);
+  assert.deepStrictEqual(C.linksOf(s, ana.id), []); // hidden while Ben is deleted
+  C.restoreFromTrash(s, ben.id);
+  assert.strictEqual(C.linksOf(s, ana.id).length, 1); // back with him
+  const back = C.validate(JSON.parse(JSON.stringify(st)));
+  const a2 = back.stories[0].characters.find(c => c.id === ana.id);
+  assert.deepStrictEqual(a2.links, [{ to: ben.id, label: 'best friend' }]);
+  assert.strictEqual(back.stories[0].characters.find(c => c.id === ben.id).aka, 'Bee, Mr. B');
+  C.setLink(s, ana.id, ben.id, '');
+  assert.deepStrictEqual(ana.links, []);
+  const old = C.validate({ stories: [{ id: 's', characters: [{ id: 'p', name: 'Old', links: [{ to: 'p', label: 'me' }, { to: 'q' }, null] }] }] });
+  assert.deepStrictEqual(old.stories[0].characters[0].links, []); assert.strictEqual(old.stories[0].characters[0].aka, '');
+});
+
 console.log('unit: ' + n + ' tests passed');

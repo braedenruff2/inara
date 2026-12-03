@@ -445,6 +445,49 @@ async function noSideScroll(page) {
       await ctx.close();
     }
 
+    // ---- characters: also-called names found in the text, relationships, the who's-in-which-chapter table
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      await page.click('#new-story'); await page.fill('#pt', 'Cast'); await page.click('#pt-ok');
+      await page.fill('#ch-body', 'Mara met Bee at the gate.');
+      await page.click('#next-new'); await page.waitForSelector('#ch-title[placeholder="Chapter 2"]');
+      await page.fill('#ch-body', 'Nobody came.');
+      for (const name of ['Mara', 'Ben']) {
+        await page.goto(URL + '#/'); await page.click('.card'); await page.click('a.tab:has-text("Characters")');
+        await page.click('#new-char'); await page.fill('#pt', name); await page.click('#pt-ok');
+        await page.waitForSelector('[data-f="aka"]');
+      }
+      await page.fill('[data-f="aka"]', 'Bee');
+      await page.goto(URL + '#/'); await page.click('.card'); await page.click('.chapter-link >> nth=0');
+      await page.click('#cast');
+      assert.ok((await page.textContent('#sheet .warn')).includes('Mara, Ben'));
+      await page.click('#tick-named');
+      await page.waitForFunction(() => !document.querySelector('#sheet .warn') && document.querySelectorAll('#sheet [data-ch]:checked').length === 2);
+      assert.strictEqual(await page.textContent('#cast .badge'), '2');
+      await page.click('#sheet button[data-close]');
+      // relationship from Mara's page, seen from Ben's side and in the quick look
+      await page.goto(URL + '#/'); await page.click('.card'); await page.click('a.tab:has-text("Characters")');
+      await page.click('a.charlink:has-text("Mara")');
+      await page.click('#add-link'); await page.fill('#lk-label', 'older sister'); await page.click('#lk-ok');
+      await page.waitForFunction(() => document.querySelector('#links').textContent.includes('older sister'));
+      await page.click('#links a.charlink');
+      await page.waitForFunction(() => document.querySelector('header h1').textContent === 'Ben');
+      assert.ok((await page.textContent('#links')).includes('Mara: older sister'));
+      // the table: tick Ben into chapter 2, untick Mara from chapter 1
+      await page.goto(URL + '#/'); await page.click('.card'); await page.click('a.tab:has-text("Characters")');
+      await page.click('a:has-text("Who’s in which chapter")');
+      await page.waitForSelector('table.grid');
+      const ben = await page.evaluate(() => InaraTest.state().stories[0].characters.find(c => c.name === 'Ben').id);
+      const cids = await page.evaluate(() => InaraTest.state().stories[0].chapters.map(c => c.id));
+      await page.click(`.cell[data-p="${ben}"][data-c="${cids[1]}"]`);
+      await page.waitForFunction(([p, c]) => document.querySelector(`.cell[data-p="${p}"][data-c="${c}"]`).getAttribute('aria-pressed') === 'true', [ben, cids[1]]);
+      assert.deepStrictEqual(await page.evaluate(b => InaraTest.state().stories[0].characters.find(c => c.id === b).chapters.length, ben), 2);
+      await noSideScroll(page);
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
     // ---- storage trouble never loses her writing (review 2026-12-02)
     {
       const faults = () => {
