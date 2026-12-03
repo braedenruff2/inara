@@ -88,7 +88,9 @@
           done: function (v) { out = v; }
         });
         // her library first; copies are extras that may not fit in localStorage's few MB
-        writes.sort(function (a, b) { return (a[0] === 'state' ? 0 : 1) - (b[0] === 'state' ? 0 : 1); });
+        // deletes first (frees space), then her library, then copies (extras that may not fit in a few MB)
+        function rank(w) { return w[1] === null ? 0 : w[0] === 'state' ? 1 : 2; }
+        writes.sort(function (a, b) { return rank(a) - rank(b); });
         writes.forEach(function (w) {
           try { if (w[1] === null) localStorage.removeItem(LS + ':' + w[0]); else localStorage.setItem(LS + ':' + w[0], JSON.stringify(w[1])); }
           catch (e) { if (w[0] === 'state' || w[0].length > 21) throw e; } // 'copy:state-YYYY-MM-DD' (a daily copy) is optional
@@ -106,14 +108,18 @@
   function load(tries) {
     tries = tries == null ? 3 : tries;
     return tx('readonly', function (s) { s.get('state', function (v) { s.done(v || null); }); }).then(function (v) {
-      var text = v && typeof v.text === 'string' ? v.text : '', at = v && v.at || 0;
-      if (!useLS) {
-        try {
-          var l = JSON.parse(localStorage.getItem(LS + ':state') || 'null');
-          if (l && typeof l.text === 'string' && l.text && (l.at || 0) > at) text = l.text;
-        } catch (e) { /* no localStorage */ }
-      }
-      return text;
+      var text = v && typeof v.text === 'string' ? v.text : '';
+      if (useLS) return text;
+      // an older version may have saved to localStorage when the database didn't open: keep that as an earlier copy
+      // ("found in older storage") instead of hiding it or letting it replace the library
+      var l = null;
+      try { l = JSON.parse(localStorage.getItem(LS + ':state') || 'null'); } catch (e) { l = null; }
+      if (!l || typeof l.text !== 'string') return text;
+      if (!l.text || l.text === text) { try { localStorage.removeItem(LS + ':state'); } catch (e) { /* ignore */ } return text; }
+      return keepText('found', l.text, l.at).then(function (name) {
+        if (!/^!ERR /.test(name)) try { localStorage.removeItem(LS + ':state'); } catch (e) { /* ignore */ }
+        return text || l.text; // nothing in the database: use it
+      });
     }, function (e) {
       if (tries > 1) return new Promise(function (r) { setTimeout(r, 400); }).then(function () { return load(tries - 1); });
       return '!ERR ' + (e && e.message || e);
@@ -152,11 +158,14 @@
 
   /* A copy of the current library now, tagged (e.g. 'before-restore', 'damaged'). Resolves its name, '' when there
      is nothing saved to copy, or '!ERR reason' when the copy couldn't be made (then don't replace anything). */
-  function keepCopy(tag, now) {
+  function keepCopy(tag, now) { return keepText(tag, null, null, now); }
+  /* keepCopy of a given text (or, with text null, of the saved library). */
+  function keepText(tag, text, at, now) {
     now = now || Date.now();
     var t = String(tag || 'copy').toLowerCase().replace(/[^a-z-]/g, '').slice(0, 30) || 'copy';
     return tx('readwrite', function (s) {
-      s.get('state', function (cur) {
+      s.get('state', function (stored) {
+        var cur = text != null ? { text: text, at: at || now } : stored;
         if (!cur || typeof cur.text !== 'string') { s.done(''); return; }
         s.keys(function (ks) {
           var base = 'state-' + day(now) + '-' + t, name = base, i = 2;
@@ -174,6 +183,7 @@
     var l = (+d[2]) + ' ' + mon[+d[1] - 1] + ' ' + d[0], m = name.match(/-(\d+)$/), nr = m ? ' #' + m[1] : '';
     if (name.indexOf('-before-restore') > 0) l += ' (before a restore' + nr + ')';
     else if (name.indexOf('-damaged') > 0) l += ' (couldn’t be opened' + nr + ')';
+    else if (name.indexOf('-found') > 0) l += ' (found in older storage' + nr + ')';
     return l;
   }
   function list() {

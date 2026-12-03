@@ -38,6 +38,18 @@ file (git rm) so it doesn't stay in the public repo / website.
   "Who's in which chapter" table (#/s/<id>/grid). Word matching now uses Unicode letters (\p{L}), so “quotes” and
   emoji are not words.
 - Tests: unit 17, e2e 18, all pass. Release stamp 0.2.20261203.0005 on the branch.
+- Also: "Bring in a story from a text file" (library): .txt split into chapters at Chapter/Kabanata/Part/Prologue/
+  Epilogue lines (numbers, roman numerals, number words), title line dropped only if it equals the title, Windows-1252
+  fallback when UTF-8 decoding gives U+FFFD. Tests: unit + e2e.
+- Second subagent review (today's diff), 6 findings fixed: bug: a newer localStorage state replaced the IndexedDB
+  library with no copy / fixed: IndexedDB wins, the localStorage one is kept as "found in older storage" copy and removed
+  / test: e2e. bug: Undo of Replace all / Join threw away text typed after it / fixed: undo only if those chapters are
+  unchanged since (replaceUndo -1, unmerge false + toast) / test: unit. bug: focus mode hid "Not saved" / fixed: the Done
+  button says "Not saved" / test: e2e. bug: restore ignored a failed save before the safety copy / fixed: aborts. bug:
+  import garbled Windows text and dropped a short first line / fixed / tests. Grid taps update one square (no full
+  redraw); localStorage fallback writes deletes -> library -> copies. Not done: tagged copies (before restore, damaged,
+  found) are never pruned: add a "Delete this copy" in Settings > Earlier copies later.
+- Tests: unit 18, e2e 19, all pass. Release stamp on the branch: see app/www/version.js.
 - Next: merge the branch into Desktop\inara when the PC answers (brief priority 2); then brief priorities 3-8.
 
 ## For projects\inara.md
@@ -67,13 +79,14 @@ story status + cover colour, character "also called", names found in the text, r
 
 ## For CHANGELOG.md (Inara section, newest first)
 
-### 2 Dec 2026, evening (version 0.2.20261203.0005, waiting to go online)
+### 2 Dec 2026, evening (version in app/www/version.js on this branch, waiting to go online)
 - Writing tools on the writing screen: find & replace across a whole story (with Undo), a focus mode that hides
   everything but the text, word goals per chapter and per day (with a "goal reached" note), and private notes per
   chapter.
 - Each chapter reopens exactly where she left off. She can split a chapter where the cursor is, join it with the next
   one, or duplicate it, all with Undo.
 - Stories get a status (Ongoing, On hold, Complete) and a cover colour, shown in the library.
+- She can bring in a story she already wrote: a text file becomes a new story, split into chapters automatically.
 - Characters: nicknames, a hint when a character is named in a chapter but not ticked (one tap to tick), relationships
   between characters, and a table of who is in which chapter.
 - Fixed: saving is much harder to break. If the iPhone drops the app's storage in the background, it reconnects; if a

@@ -203,11 +203,13 @@
     undo.added = [];
     s.characters.forEach(function (ch) { if (ch.chapters.indexOf(next.id) >= 0 && ch.chapters.indexOf(cid) < 0) { ch.chapters.push(cid); undo.added.push(ch.id); } });
     c.updated = iso(now);
+    undo.after = c.body;
     deleteChapter(s, next.id, now);
     return undo;
   }
   function unmerge(s, undo, now) {
     var c = findChapter(s, undo.cid); if (!c) return false;
+    if (undo.after != null && c.body !== undo.after) return false; // written in since: keep it
     c.body = undo.body; c.notes = undo.notes; c.updated = iso(now);
     (undo.added || []).forEach(function (pid) { var ch = findCharacter(s, pid); if (ch) ch.chapters = ch.chapters.filter(function (x) { return x !== undo.cid; }); });
     restoreFromTrash(s, undo.nextId);
@@ -417,9 +419,8 @@
     var res = out.map(function (c) { return { title: c.title, body: c.lines.join('\n').replace(/^\s*\n/, '').replace(/\s+$/, '') }; });
     if (found) {
       var first = res[0], head = first.body.trim();
-      // a lone short line before the first heading is the story's title, not a chapter
-      var titleLine = head && head.indexOf('\n') < 0 && wordCount(head) <= 10 && !/[.!?…"”]$/.test(head);
-      if (!first.title && (!head || head === String(storyTitle || '').trim() || titleLine)) res.shift();
+      // the story's title on its own before the first heading isn't a chapter (anything else is kept)
+      if (!first.title && (!head || head.toLowerCase() === String(storyTitle || '').trim().toLowerCase())) res.shift();
     }
     return res.filter(function (c, i) { return c.body || c.title || res.length === 1; });
   }
@@ -481,13 +482,17 @@
     s.chapters.forEach(function (c) {
       var n = 0;
       var body = c.body.replace(re, function (all, pre) { n++; return pre + replacement; });
-      if (n) { undo.push({ cid: c.id, body: c.body }); c.body = body; c.updated = iso(now); count += n; }
+      if (n) { undo.push({ cid: c.id, body: c.body, after: body }); c.body = body; c.updated = iso(now); count += n; }
     });
     if (count) touch(s, now);
     return { count: count, chapters: undo.length, undo: undo };
   }
+  /* Puts the text back, but only if none of those chapters changed since the replace (else returns -1: nothing done,
+     so writing added after the replace is never thrown away). */
   function replaceUndo(s, undo, now) {
     var n = 0;
+    var changedSince = (undo || []).some(function (u) { var c = findChapter(s, u.cid); return u.after != null && (!c || c.body !== u.after); });
+    if (changedSince) return -1;
     (undo || []).forEach(function (u) { var c = findChapter(s, u.cid); if (c) { c.body = u.body; c.updated = iso(now); n++; } });
     if (n) touch(s, now);
     return n;

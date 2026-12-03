@@ -89,6 +89,9 @@
     var el = $('#saved'); if (!el) return;
     el.textContent = savedText();
     el.classList.toggle('not-saved', saveFailed);
+    // in focus mode the footer is hidden: the Done button says it instead
+    var u = $('#unfocus');
+    if (u) { u.textContent = saveFailed ? 'Not saved' : 'Done'; u.classList.toggle('not-saved', saveFailed); }
   }
   /* Saves now if anything is waiting; resolves '' when everything is stored. */
   window.InaraSaveNow = function () { if (saveTimer || dirty) return saveNow(); return saving; };
@@ -160,13 +163,16 @@
       if (!f) return;
       if (f.size > 20e6) { toast('That file is too big for one story'); return; }
       var r = new FileReader();
+      var retried = false;
       r.onload = function () {
         var text = String(r.result || '');
+        // Word's "Plain Text" on Windows is often not UTF-8: read it again as Windows text so quotes and accents survive
+        if (!retried && text.indexOf('\uFFFD') >= 0) { retried = true; r.readAsText(f, 'windows-1252'); return; }
         if (/^\s*[{[]/.test(text) && C.fromBackup(text)) { offerRestore(text, 'that file'); return; }
         if (/[\u0000-\u0008]/.test(text.slice(0, 2000))) { toast('That doesn’t look like a text file. In Word or Pages, save it as plain text (.txt) first.'); return; }
-        var parts = C.splitText(text, ''), words = 0;
-        parts.forEach(function (p) { words += C.wordCount(p.body); });
         var name = String(f.name || 'Story').replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim().slice(0, 200);
+        var parts = C.splitText(text, name), words = 0;
+        parts.forEach(function (p) { words += C.wordCount(p.body); });
         promptText('Bring in “' + name + '”', 'Story title', name, 'Add story', function (title) {
           var st = C.importStory(state, text, title);
           changed(); go('#/s/' + st.id);
@@ -185,7 +191,7 @@
     ask('Restore from ' + from + '?', 'It has ' + plural(s.stories.length, 'story', 'stories') + ' (' + fmtWords(words) +
       '). What’s in the app now is replaced, but kept: you can switch back from Settings › Earlier copies.', [
       { label: 'Restore', primary: true, fn: function () {
-        window.InaraSaveNow().then(function () { return S.keepCopy('before-restore'); }).then(function (name) {
+        window.InaraSaveNow().then(function (err) { return err ? '!ERR your latest changes aren’t saved (' + err + ')' : S.keepCopy('before-restore'); }).then(function (name) {
           if (/^!ERR /.test(name)) { toast('Nothing was replaced: a copy of what’s in the app now couldn’t be kept (' + name.slice(5) + ')'); return; }
           var keep = state.settings.syncedAt;
           state = s; state.settings.syncedAt = keep;
@@ -405,7 +411,11 @@
         if (leaveEditor) leaveEditor();
         var u = C.mergeWithNext(s, cid); if (!u) return;
         changed(); route();
-        toast('Chapters joined', 'Undo', function () { if (leaveEditor) leaveEditor(); C.unmerge(s, u); changed(); route(); });
+        toast('Chapters joined', 'Undo', function () {
+          if (leaveEditor) leaveEditor();
+          if (!C.unmerge(s, u)) { toast('Not undone: you’ve written in that chapter since'); return; }
+          changed(); route();
+        });
       } }, { label: 'Cancel' }]);
   }
   /* Private notes for one chapter (what to fix, ideas for it): not part of the story text. */
@@ -498,7 +508,7 @@
       '<button type="button" class="icon" id="cast" aria-label="Characters in this chapter" title="Characters in this chapter">☺' + (inCh.length ? '<span class="badge">' + inCh.length + '</span>' : '') + '</button>' +
       '<button type="button" class="icon" id="tools" aria-label="Writing tools" title="Find, focus mode, goals">⋯</button>' +
       '<a class="icon" href="#/notes" aria-label="Notes for autopilot" title="Notes for autopilot">✎</a></header>' +
-      '<button type="button" class="unfocus" id="unfocus" aria-label="Leave focus mode">Done</button>' +
+      '<button type="button" class="unfocus' + (saveFailed ? ' not-saved' : '') + '" id="unfocus" aria-label="Leave focus mode">' + (saveFailed ? 'Not saved' : 'Done') + '</button>' +
       '<input id="ch-title" class="ch-title" type="text" maxlength="200" placeholder="Chapter ' + (nb.index + 1) + '" value="' + esc(c.title) + '" aria-label="Chapter title">' +
       '<textarea id="ch-body" class="ch-body" placeholder="Start writing…" aria-label="Chapter text" spellcheck="true" autocapitalize="sentences"></textarea>' +
       '<footer class="bottom">' +
@@ -709,7 +719,8 @@
             changed(); route();
             toast('Replaced ' + plural(res.count, 'match', 'matches'), 'Undo', function () {
               if (leaveEditor) leaveEditor();
-              C.replaceUndo(s, res.undo); changed(); route(); toast('Put back');
+              if (C.replaceUndo(s, res.undo) < 0) { toast('Not undone: you’ve written in those chapters since'); return; }
+              changed(); route(); toast('Put back');
             });
           } },
           { label: 'Cancel' }]);
@@ -823,9 +834,9 @@
           return '<tr><th scope="row"><a href="#/s/' + s.id + '/p/' + ch.id + '">' + esc(ch.name) + '</a></th>' + cs.map(function (c, i) {
             var on = ch.chapters.indexOf(c.id) >= 0, nm = !on && named[ch.id + '|' + c.id];
             return '<td><button type="button" class="cell' + (on ? ' on' : nm ? ' named' : '') + '" data-p="' + ch.id + '" data-c="' + c.id + '" aria-pressed="' + on + '" aria-label="' + esc(ch.name) + ' in chapter ' + (i + 1) + '">' + (on ? '●' : nm ? '◦' : '') + '</button></td>';
-          }).join('') + '<td class="meta">' + ch.chapters.length + '</td></tr>';
+          }).join('') + '<td class="meta" data-row="' + ch.id + '">' + ch.chapters.length + '</td></tr>';
         }).join('') +
-        '<tr><th scope="row" class="meta">Characters</th>' + cs.map(function (c) { return '<td class="meta">' + C.charactersIn(s, c.id).length + '</td>'; }).join('') + '<td></td></tr>' +
+        '<tr><th scope="row" class="meta">Characters</th>' + cs.map(function (c) { return '<td class="meta" data-col="' + c.id + '">' + C.charactersIn(s, c.id).length + '</td>'; }).join('') + '<td></td></tr>' +
         '</tbody></table></div>';
     }
     html += '</main>';
@@ -834,10 +845,14 @@
       b.onclick = function () {
         var pid = b.getAttribute('data-p'), cid = b.getAttribute('data-c'), on = b.getAttribute('aria-pressed') !== 'true';
         C.setAppears(s, pid, cid, on); changed();
-        var wrap = $('.grid-wrap'), x = wrap ? wrap.scrollLeft : 0, y = window.scrollY;
-        renderGrid(s);
-        if ($('.grid-wrap')) $('.grid-wrap').scrollLeft = x;
-        window.scrollTo(0, y);
+        // just this square and the two totals (no redraw: finding names in a long story takes a moment)
+        var nm = !on && named[pid + '|' + cid];
+        b.className = 'cell' + (on ? ' on' : nm ? ' named' : '');
+        b.textContent = on ? '●' : nm ? '◦' : '';
+        b.setAttribute('aria-pressed', String(on));
+        var rt = $('[data-row="' + pid + '"]', view), ct = $('[data-col="' + cid + '"]', view);
+        if (rt) rt.textContent = C.findCharacter(s, pid).chapters.length;
+        if (ct) ct.textContent = C.charactersIn(s, cid).length;
       };
     });
   }

@@ -222,12 +222,21 @@ t('find & replace within a story, with undo', () => {
   assert.strictEqual(s.chapters[0].body, 'Ana met Ana. Annabelle waved. (Ana?)');
   assert.strictEqual(s.chapters[2].body, 'Ana 😊 Ana');
   assert.strictEqual(C.replaceInStory(s, 'x', '$&$1', {}).count, 0);
-  C.replaceInStory(s, 'Ana met', '$& $1 $$', {}); // replacement text is taken literally
+  const r2 = C.replaceInStory(s, 'Ana met', '$& $1 $$', {}); // replacement text is taken literally
   assert.ok(s.chapters[0].body.startsWith('$& $1 $$ Ana.'));
+  assert.strictEqual(C.replaceUndo(s, r.undo), -1); // chapter 1 changed since: nothing put back
+  assert.ok(s.chapters[0].body.startsWith('$& $1 $$ Ana.'));
+  assert.strictEqual(C.replaceUndo(s, r2.undo), 1);
   C.replaceUndo(s, C.replaceInStory(s, 'zzz', 'y').undo);
   assert.strictEqual(C.replaceUndo(s, r.undo), 2);
   assert.strictEqual(s.chapters[1].body, before[1]);
   assert.strictEqual(s.chapters[2].body, before[2]);
+  assert.strictEqual(s.chapters[0].body, before[0]);
+  // writing after a replace is never thrown away by its Undo
+  const r3 = C.replaceInStory(s, 'Anna', 'Ann');
+  C.updateChapter(s, s.chapters[2].id, { body: s.chapters[2].body + ' New words.' });
+  assert.strictEqual(C.replaceUndo(s, r3.undo), -1);
+  assert.ok(s.chapters[2].body.endsWith('New words.'));
 });
 
 t('chapters: duplicate, split at the cursor, merge with the next (and undo)', () => {
@@ -272,6 +281,10 @@ t('chapters: duplicate, split at the cursor, merge with the next (and undo)', ()
   assert.ok(b.chapters.includes(sp2.id));
   assert.strictEqual(s.chapters.length, 2);
   assert.strictEqual(C.mergeWithNext(s, sp2.id), null); // nothing after it
+  const keepAfter = sp2.body;
+  C.updateChapter(s, sp2.id, { body: keepAfter + ' typed later' });
+  assert.ok(!C.unmerge(s, u2)); // written in since: the join stays
+  C.updateChapter(s, sp2.id, { body: keepAfter });
   assert.ok(C.unmerge(s, u2));
   assert.strictEqual(sp2.body, 'Two\n\n😊 three.'); assert.strictEqual(sp2.notes, '');
   assert.ok(!b.chapters.includes(sp2.id)); assert.ok(b.chapters.includes(c2.id));
@@ -330,6 +343,8 @@ t('importing a text file: chapters split at headings', () => {
     { title: 'Away', body: 'Gone.' }]);
   // text before the first heading that isn't just the title is kept as its own chapter
   assert.deepStrictEqual(C.splitText('A note first.\nChapter 1\nGo.', 'X').map(c => c.body), ['A note first.', 'Go.']);
+  assert.deepStrictEqual(C.splitText('For my mother\nChapter 1\nGo.', 'X').map(c => c.body), ['For my mother', 'Go.']); // a dedication is kept
+  assert.deepStrictEqual(C.splitText('MOONLIGHT\nChapter 1\nGo.', 'Moonlight').map(c => c.body), ['Go.']); // the title line isn't
   assert.deepStrictEqual(C.splitText('No headings here.\n\nJust text.'), [{ title: '', body: 'No headings here.\n\nJust text.' }]);
   assert.deepStrictEqual(C.splitText(''), [{ title: '', body: '' }]);
   assert.deepStrictEqual(C.splitText('Prologue\nOnce.\nChapter 1: Begin\nThen.').map(c => c.title), ['Prologue', 'Begin']);

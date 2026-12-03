@@ -31,6 +31,8 @@ _to_delete/android-version-2026-12-02 on the PC.)
   (Ongoing / On hold / Complete) and a cover colour, both shown on the library.
 - **Characters, more**: "Also called" names; names found in a chapter's text are offered for ticking (☺ sheet and the
   character's page); relationships ("What is Mara to Ben?"), shown on both characters; a "Who's in which chapter" table.
+- **Bring in a story** (library, below the stories): a .txt file becomes a new story, split into chapters at lines like
+  "Chapter 3", "CHAPTER THREE: Title", "Kabanata 5", "Prologue" (Windows text files keep their quotes and accents).
 - **Saving safety**: a dropped database connection is reopened; a failed save shows "Not saved" and retries every few
   seconds and when she leaves the app; updates only switch when everything is saved; a restore (or saving over stories
   that couldn't be opened) stops if the safety copy can't be made; copies before a restore / of damaged data are kept.

@@ -493,10 +493,10 @@ async function noSideScroll(page) {
       const { page, ctx, errors } = await newPage(browser);
       const txt = 'Moonlight\n\nChapter 1: Arrival\nShe came at night.\n\nChapter 2\nMorning.\n';
       const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('#import')]);
-      await chooser.setFiles({ name: 'Moonlight_draft.txt', mimeType: 'text/plain', buffer: Buffer.from(txt) });
+      await chooser.setFiles({ name: 'Moonlight.txt', mimeType: 'text/plain', buffer: Buffer.from(txt) });
       assert.ok((await page.textContent('#pt-hint')).includes('Found 2 chapters (5 words)'));
-      assert.strictEqual(await page.inputValue('#pt'), 'Moonlight draft');
-      await page.fill('#pt', 'Moonlight'); await page.click('#pt-ok');
+      assert.strictEqual(await page.inputValue('#pt'), 'Moonlight');
+      await page.click('#pt-ok');
       await page.waitForSelector('#chapter-list');
       assert.deepStrictEqual(await titles(page), ['Arrival', 'Chapter 2']);
       await page.click('.chapter-link >> nth=1');
@@ -506,6 +506,12 @@ async function noSideScroll(page) {
       const [ch2] = await Promise.all([page.waitForEvent('filechooser'), page.click('#import')]);
       await ch2.setFiles({ name: 'story.docx', mimeType: 'application/octet-stream', buffer: Buffer.from([80, 75, 3, 4, 0, 1, 2, 3]) });
       await page.getByText('save it as plain text', { exact: false }).waitFor();
+      // a Windows (not UTF-8) text file keeps its curly quotes and accents
+      const [ch3] = await Promise.all([page.waitForEvent('filechooser'), page.click('#import')]);
+      await ch3.setFiles({ name: 'Cafe.txt', mimeType: 'text/plain', buffer: Buffer.from([0x93, 0x43, 0x61, 0x66, 0xE9, 0x94, 0x20, 0x73, 0x68, 0x65, 0x20, 0x73, 0x61, 0x69, 0x64, 0x2E]) });
+      await page.click('#pt-ok');
+      await page.waitForSelector('#chapter-list');
+      assert.strictEqual(await page.evaluate(() => InaraTest.state().stories[0].chapters[0].body), '“Café” she said.');
       assert.deepStrictEqual(errors, []);
       n++;
       await ctx.close();
@@ -540,8 +546,12 @@ async function noSideScroll(page) {
       assert.ok(await page.evaluate(() => InaraSaveNow()));
       assert.strictEqual(await page.textContent('#saved'), 'Not saved');
       assert.strictEqual(await page.evaluate(() => InaraDirty()), true);
+      await page.click('#tools'); await page.click('#t-focus'); // focus mode hides the footer: Done says it instead
+      assert.strictEqual(await page.textContent('#unfocus'), 'Not saved');
       await page.evaluate(() => { window.__f.failPut = null; });
       await page.waitForFunction(() => document.querySelector('#saved').textContent === 'Saved', null, { timeout: 10000 }); // retried by itself
+      assert.strictEqual(await page.textContent('#unfocus'), 'Done');
+      await page.click('#unfocus');
       assert.strictEqual(await page.evaluate(() => InaraDirty()), false);
       // bug: a restore went ahead although the copy of the current library couldn't be kept
       await page.goto(URL + '#/settings');
@@ -574,6 +584,20 @@ async function noSideScroll(page) {
       assert.deepStrictEqual(errors.filter(e => !/QuotaExceededError: full/.test(e)), []); // the injected fault itself
       n++;
       await ctx.close();
+
+      // bug: a library an older version saved to localStorage silently replaced the real one / fixed: kept as a copy
+      const f = await newPage(browser);
+      await f.page.click('#new-story'); await f.page.fill('#pt', 'My Novel'); await f.page.click('#pt-ok');
+      await f.page.fill('#ch-body', 'Precious words.');
+      assert.strictEqual(await f.page.evaluate(() => InaraSaveNow()), '');
+      await f.page.evaluate(() => localStorage.setItem('inara.v1:state', JSON.stringify({ text: JSON.stringify({ stories: [] }), at: Date.now() + 60000 })));
+      await f.page.reload(); await f.page.waitForSelector('html[data-ready]');
+      await f.page.goto(URL + '#/');
+      assert.ok((await f.page.textContent('.card')).includes('My Novel'));
+      assert.strictEqual(await f.page.evaluate(() => localStorage.getItem('inara.v1:state')), null);
+      assert.ok((await f.page.evaluate(() => InaraStore.list())).some(c => c.label.includes('found in older storage')));
+      assert.deepStrictEqual(f.errors, []);
+      await f.ctx.close();
 
       // bug: if the database didn't open once, the app silently used localStorage and showed an empty library
       const b = await newPage(browser, faults);
