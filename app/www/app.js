@@ -1032,7 +1032,7 @@
     var back = renderNotes.from && renderNotes.from !== '#/notes' ? renderNotes.from : '#/';
     var html = topbar({ back: back, title: 'Notes for autopilot' }) + '<main class="page">' +
       '<p class="hint">Tell Inara’s builder (Claude, which works on the app every few hours) what you’d like: a new feature, something that’s annoying, a bug, better wording. ' +
-      'Your notes travel with your backup: after writing one, tap <b>Back up & send notes</b> and save the file in the Inara folder in Google Drive. ' +
+      'Your notes travel with your backup: after writing one, tap <b>Back up & send notes</b> and save the file in the “inara (kristel)” folder in Google Drive. ' +
       'An update of the app then brings the change, with an answer under your note.</p>';
     html += '<div class="compose"><div class="tags" role="radiogroup" aria-label="Kind of note">' + C.NOTE_TAGS.map(function (t, i) {
       return '<button type="button" role="radio" class="chip' + (i === 0 ? ' on' : '') + '" aria-checked="' + (i === 0) + '" data-tag="' + t + '">' + t + '</button>';
@@ -1097,7 +1097,8 @@
 
     html += '<h2 class="group">Backup to Google Drive</h2>' +
       '<p class="hint">Your stories live on this iPhone. A backup is one file with all of them (and your Notes for autopilot). ' +
-      'Tap the button, then choose <b>Save to Files › Google Drive › Inara</b> (or the Google Drive app), and save.</p>' +
+      'Tap the button, then choose <b>Save to Files › Google Drive › inara (kristel)</b> (or the Google Drive app), and save. ' +
+      'If that folder isn’t listed: in the Google Drive app, open Shared, tap ⋯ on “inara (kristel)” › Add shortcut to Drive.</p>' +
       '<p>' + (st.syncedAt ? 'Last backup sent ' + esc(ago(st.syncedAt)) + '.' : 'No backup sent yet.') + '</p>' +
       '<div class="row-buttons"><button type="button" class="btn primary" id="backup">Back up & send notes</button><button type="button" class="btn" id="restore">Restore from a backup</button></div>' +
       '<div id="copies"></div>';

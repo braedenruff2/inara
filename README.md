@@ -49,7 +49,8 @@ _to_delete/android-version-2026-12-02 on the PC.)
   replaces the whole library in one transaction. The first save of a new day keeps the previous day's last version
   (14 days); a copy is kept before every restore and of anything that couldn't be opened ("damaged").
 - Backups: **Back up & send notes** makes `inara-backup-YYYY-MM-DD-HHMM.json` and opens the share sheet; she saves it
-  to the shared Google Drive folder (Save to Files > Google Drive > Inara, or the Drive app).
+  to the shared Google Drive folder "inara (kristel)" (Braeden's G:\My Drive\inara (kristel); Save to Files > Google Drive >
+  inara (kristel), or the Drive app).
 - **Never** in this folder or on GitHub. This folder is public (GitHub Pages): no story text, no notes' words.
 
 ## How the autopilot gets her notes
@@ -79,7 +80,7 @@ words). The next published version carries it to her phone.
    turn on GitHub Pages (Deploy from a branch, main, / root).
 2. On Kristel's iPhone, in Safari: https://braedenruff2.github.io/inara/ > Share > **Add to Home Screen**, then open
    Inara from its icon (write there, not in Safari).
-3. Make a Google Drive folder "Inara", share it with her Google account as Editor; on her iPhone install Google Drive
+3. Done 2 Dec: Google Drive folder "inara (kristel)" shared with her as Editor; on her iPhone install Google Drive
    (it appears in Files). Her backups (and notes) go there with **Back up & send notes**.
 
 ## Files
