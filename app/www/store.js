@@ -206,12 +206,17 @@
     if (!NAME.test(String(name))) return Promise.resolve('');
     return tx('readonly', function (s) { s.get('copy:' + name, function (v) { s.done(v && v.text || ''); }); }).catch(function () { return ''; });
   }
+  /* Deletes one earlier copy (she chose to). Resolves true if it's gone. */
+  function removeCopy(name) {
+    if (!NAME.test(String(name))) return Promise.resolve(false);
+    return tx('readwrite', function (s) { s.del('copy:' + name); s.done(true); }).catch(function () { return false; });
+  }
   /* Asks the browser to keep this app's storage even when the phone is low on space (iOS 17+ honours it). */
   function persist() {
     try { if (navigator.storage && navigator.storage.persist) return navigator.storage.persist().catch(function () { return false; }); } catch (e) { /* old */ }
     return Promise.resolve(false);
   }
 
-  root.InaraStore = { load: load, save: save, keepCopy: keepCopy, list: list, readCopy: readCopy, persist: persist, label: label, day: day,
+  root.InaraStore = { load: load, save: save, keepCopy: keepCopy, removeCopy: removeCopy, list: list, readCopy: readCopy, persist: persist, label: label, day: day,
     usingFallback: function () { return useLS; } };
 })(this);

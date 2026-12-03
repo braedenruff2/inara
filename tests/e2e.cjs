@@ -596,6 +596,12 @@ async function noSideScroll(page) {
       assert.ok((await f.page.textContent('.card')).includes('My Novel'));
       assert.strictEqual(await f.page.evaluate(() => localStorage.getItem('inara.v1:state')), null);
       assert.ok((await f.page.evaluate(() => InaraStore.list())).some(c => c.label.includes('found in older storage')));
+      // tagged copies can be deleted from Settings (daily ones can't: they expire by themselves)
+      await f.page.goto(URL + '#/settings');
+      await f.page.waitForSelector('[data-delcopy]');
+      await f.page.click('[data-delcopy]'); await f.page.click('#sheet .btn.danger');
+      await f.page.getByText('Copy deleted').waitFor();
+      assert.ok(!(await f.page.evaluate(() => InaraStore.list())).some(c => c.label.includes('found in older storage')));
       assert.deepStrictEqual(f.errors, []);
       await f.ctx.close();
 

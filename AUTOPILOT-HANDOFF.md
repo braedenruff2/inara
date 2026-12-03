@@ -48,7 +48,7 @@ file (git rm) so it doesn't stay in the public repo / website.
   button says "Not saved" / test: e2e. bug: restore ignored a failed save before the safety copy / fixed: aborts. bug:
   import garbled Windows text and dropped a short first line / fixed / tests. Grid taps update one square (no full
   redraw); localStorage fallback writes deletes -> library -> copies. Not done: tagged copies (before restore, damaged,
-  found) are never pruned: add a "Delete this copy" in Settings > Earlier copies later.
+  found) are never pruned automatically; Settings > Earlier copies now has Delete for them (daily ones expire).
 - Tests: unit 18, e2e 19, all pass. Release stamp on the branch: see app/www/version.js.
 - Next: merge the branch into Desktop\inara when the PC answers (brief priority 2); then brief priorities 3-8.
 

@@ -1,7 +1,7 @@
 /* Keeps Inara on the phone so it opens without internet, and brings new versions. tools/release.cjs sets VERSION and
    FILES. A new version downloads in the background and waits; the page switches to it (message "skip-waiting") when
    she leaves the app or taps Update now, after saving. Her stories are not here (they're in IndexedDB). */
-var VERSION = '0.2.20261203.0021';
+var VERSION = '0.2.20261203.0029';
 var FILES = ['./', 'index.html', 'style.css', 'version.js', 'replies.js', 'core.js', 'store.js', 'app.js',
   'icons/apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png', 'manifest.webmanifest'];
 var CACHE = 'inara-' + VERSION;

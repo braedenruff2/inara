@@ -1075,8 +1075,21 @@
     S.list().then(function (copies) {
       var box = $('#copies');
       if (!box || !copies.length) return;
-      box.innerHTML = '<h2 class="group">Earlier copies on this iPhone</h2><p class="hint">Inara keeps the last version of each day for 2 weeks, and a copy before every restore.</p><ul class="rows">' +
-        copies.map(function (b) { return '<li class="row"><span class="grow"><span class="lbl">' + esc(b.label) + '</span><span class="meta">' + Math.max(1, Math.round(b.size / 1024)) + ' KB</span></span><button type="button" class="btn small" data-copy="' + esc(b.name) + '">Restore</button></li>'; }).join('') + '</ul>';
+      box.innerHTML = '<h2 class="group">Earlier copies on this iPhone</h2><p class="hint">Inara keeps the last version of each day for 2 weeks. Copies made before a restore (or of stories that didn’t open) stay until you delete them.</p><ul class="rows">' +
+        copies.map(function (b) {
+          var daily = /^state-\d{4}-\d{2}-\d{2}$/.test(b.name);
+          return '<li class="row"><span class="grow"><span class="lbl">' + esc(b.label) + '</span><span class="meta">' + Math.max(1, Math.round(b.size / 1024)) + ' KB</span></span>' +
+            (daily ? '' : '<button type="button" class="btn small danger" data-delcopy="' + esc(b.name) + '" aria-label="Delete this copy">Delete</button>') +
+            '<button type="button" class="btn small" data-copy="' + esc(b.name) + '">Restore</button></li>';
+        }).join('') + '</ul>';
+      $all('[data-delcopy]', box).forEach(function (b) {
+        b.onclick = function () {
+          var name = b.getAttribute('data-delcopy'), lbl = $('.lbl', b.closest('li')).textContent;
+          ask('Delete the copy from ' + lbl + '?', 'Only this earlier copy is deleted, not what’s in the app now. This can’t be undone.', [
+            { label: 'Delete', danger: true, fn: function () { S.removeCopy(name).then(function (ok) { toast(ok ? 'Copy deleted' : 'Couldn’t delete it'); renderSettings(); }); } },
+            { label: 'Cancel' }]);
+        };
+      });
       $all('[data-copy]', box).forEach(function (b) {
         b.onclick = function () {
           var lbl = $('.lbl', b.closest('li')).textContent;
