@@ -461,4 +461,60 @@ t('parts: kept by validate, old files load, export and import round trip', () =>
   assert.strictEqual(C.importStory(C.defaults(), 'Part 1', 'X').chapters.length, 1);
 });
 
+t('parts: review fixes (restore without a part, removed headings stay removed, undo keeps the part, round trips)', () => {
+  // bug: undoing the delete of a chapter outside any part put it into Part 1 / fixed: it stays outside
+  {
+    const s = C.addStory(C.defaults(), 'S'), x = s.chapters[0], a = C.addChapter(s, 'A'); C.addChapter(s, 'B');
+    const p = C.startPart(s, a.id, 'Book One');
+    C.deleteChapter(s, x.id); C.restoreFromTrash(s, x.id);
+    assert.strictEqual(s.chapters[0], x); assert.strictEqual(x.part, ''); assert.strictEqual(a.part, p.id);
+  }
+  // bug: restoring a chapter brought back a part heading she had removed / fixed: only a part's only chapter brings it back
+  {
+    const s = C.addStory(C.defaults(), 'S'), a = s.chapters[0], b = C.addChapter(s, 'B'), c = C.addChapter(s, 'C'), d = C.addChapter(s, 'D');
+    const one = C.startPart(s, a.id, 'One'), two = C.startPart(s, c.id, 'Two');
+    C.deleteChapter(s, d.id);
+    C.removePart(s, two.id);
+    C.restoreFromTrash(s, d.id);
+    assert.deepStrictEqual(s.parts.map(p => p.title), ['One']);
+    assert.ok(s.chapters.every(x => x.part === one.id));
+    void b;
+  }
+  // bug: Undo of "remove heading" made a new part id, so a later restore showed the heading twice / fixed: restorePart
+  {
+    const s = C.addStory(C.defaults(), 'S'), a = s.chapters[0], b = C.addChapter(s, 'B'), c = C.addChapter(s, 'C'), d = C.addChapter(s, 'D');
+    C.startPart(s, a.id, 'One'); const two = C.startPart(s, c.id, 'Two');
+    C.deleteChapter(s, d.id);
+    const gone = { id: two.id, title: two.title }, members = s.chapters.filter(x => x.part === two.id).map(x => x.id);
+    C.removePart(s, two.id);
+    assert.ok(C.restorePart(s, gone, members));
+    C.restoreFromTrash(s, d.id);
+    assert.deepStrictEqual(C.chapterGroups(s).map(g => g.part && g.part.title), ['One', 'Two']);
+    assert.deepStrictEqual(s.chapters.map(x => x.part === two.id), [false, false, true, true]);
+    assert.ok(!C.restorePart(s, gone, members)); // already there
+    void b;
+  }
+  // a damaged file with a part split in two runs, or a part-less chapter after a part, shows each heading once
+  {
+    const raw = { stories: [{ id: 's', title: 'S', parts: [{ id: 'g1', title: 'One' }, { id: 'g2', title: 'Two' }],
+      chapters: [{ id: 'a', part: 'g1' }, { id: 'b', part: 'g2' }, { id: 'c', part: 'g1' }, { id: 'd', part: '' }] }] };
+    const s = C.validate(raw).stories[0];
+    assert.deepStrictEqual(s.chapters.map(x => x.part), ['g1', 'g2', 'g2', 'g2']);
+    assert.strictEqual(C.chapterGroups(s).length, 2);
+  }
+  // bug: titles like "Part of Me", "Chapter Seven", "Part Nine" or very long ones didn't come back from export / fixed
+  {
+    const st = C.defaults(), s = C.addStory(st, 'T'), long = 'L'.repeat(200);
+    const a = s.chapters[0]; C.updateChapter(s, a.id, { title: 'Prologue', body: 'p.' });
+    const b = C.addChapter(s, 'Chapter Seven'); b.body = 'b.';
+    const c = C.addChapter(s, long); c.body = 'c.';
+    const d = C.addChapter(s, 'Epilogue: After'); d.body = 'd.';
+    C.startPart(s, b.id, 'Part of Me'); C.startPart(s, c.id, 'Part Nine'); C.startPart(s, d.id, long);
+    const s2 = C.importStory(C.defaults(), C.storyText(s), 'T');
+    assert.deepStrictEqual(s2.chapters.map(x => [x.title, x.body]), [['Prologue', 'p.'], ['Chapter Seven', 'b.'], [long, 'c.'], ['Epilogue: After', 'd.']]);
+    assert.deepStrictEqual(s2.parts.map(p => p.title), ['Part of Me', 'Part Nine', long]);
+    assert.deepStrictEqual(s2.chapters.map(x => s2.parts.findIndex(p => p.id === x.part)), [-1, 0, 1, 2]);
+  }
+});
+
 console.log('unit: ' + n + ' tests passed');

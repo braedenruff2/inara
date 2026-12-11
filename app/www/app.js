@@ -171,13 +171,13 @@
         if (/^\s*[{[]/.test(text) && C.fromBackup(text)) { offerRestore(text, 'that file'); return; }
         if (/[\u0000-\u0008]/.test(text.slice(0, 2000))) { toast('That doesn’t look like a text file. In Word or Pages, save it as plain text (.txt) first.'); return; }
         var name = String(f.name || 'Story').replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim().slice(0, 200);
-        var parts = C.splitText(text, name), words = 0;
-        parts.forEach(function (p) { words += C.wordCount(p.body); });
+        var parts = C.splitText(text, name), words = 0, chapters = 0, partCount = 0;
+        parts.forEach(function (p) { words += C.wordCount(p.body); if (p.part) partCount++; if (!p.part || p.body) chapters++; });
         promptText('Bring in “' + name + '”', 'Story title', name, 'Add story', function (title) {
           var st = C.importStory(state, text, title);
           changed(); go('#/s/' + st.id);
           toast('Added ' + plural(st.chapters.length, 'chapter') + ' · ' + fmtWords(words));
-        }, { hint: 'Found ' + plural(parts.length, 'chapter') + ' (' + fmtWords(words) + '). Chapters start at lines like “Chapter 3” or “Prologue”.' });
+        }, { hint: 'Found ' + plural(Math.max(1, chapters), 'chapter') + (partCount ? ' in ' + plural(partCount, 'part') : '') + ' (' + fmtWords(words) + '). Chapters start at lines like “Chapter 3” or “Prologue”.' });
       };
       r.onerror = function () { toast('Couldn’t read that file'); };
       r.readAsText(f);
@@ -410,16 +410,9 @@
       };
       $('#pm-del', el).onclick = function () {
         closeSheet();
-        var title = p.title, members = s.chapters.filter(function (c) { return c.part === pid; }).map(function (c) { return c.id; });
+        var gone = { id: p.id, title: p.title }, members = s.chapters.filter(function (c) { return c.part === pid; }).map(function (c) { return c.id; });
         C.removePart(s, pid); changed(); renderChapters(s);
-        toast('Part heading removed (chapters kept)', 'Undo', function () {
-          if (!members.length || C.chapterIndex(s, members[0]) < 0) return;
-          var np = C.startPart(s, members[0], title);
-          // only the chapters that were in it go back in it
-          s.chapters.forEach(function (c) { if (c.part === np.id && members.indexOf(c.id) < 0) c.part = ''; });
-          members.forEach(function (id) { var c = C.findChapter(s, id); if (c) c.part = np.id; });
-          changed(); renderChapters(s);
-        });
+        toast('Part heading removed (chapters kept)', 'Undo', function () { if (C.restorePart(s, gone, members)) { changed(); renderChapters(s); } });
       };
     });
   }

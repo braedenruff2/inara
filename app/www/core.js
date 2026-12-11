@@ -155,13 +155,18 @@
     var prev = s.chapters[at - 1], next = s.chapters[at + 1];
     return prev ? prev.part || '' : next ? next.part || '' : '';
   }
-  /* Drops parts no chapter is in, and chapters' links to parts that don't exist; parts sorted by where they start. */
+  /* Keeps parts tidy: chapters' links to parts that don't exist are dropped; chapters without a part only at the top
+     (one after a part's chapters belongs to that part, since that's where it shows); each part one unbroken run (a
+     later stray run joins the part before it); parts no chapter is in are dropped; parts sorted by where they start. */
   function tidyParts(s) {
     if (!Array.isArray(s.parts)) s.parts = [];
-    var first = {};
+    var first = {}, prev = '';
     s.chapters.forEach(function (c, i) {
       if (c.part && !findPart(s, c.part)) c.part = '';
+      if (!c.part && prev) c.part = prev;
+      else if (c.part && c.part !== prev && (c.part in first)) c.part = prev;
       if (c.part && !(c.part in first)) first[c.part] = i;
+      prev = c.part || '';
     });
     s.parts = s.parts.filter(function (p) { return p.id in first; }).sort(function (a, b) { return first[a.id] - first[b.id]; });
   }
@@ -199,6 +204,16 @@
     tidyParts(s); touch(s, now);
     return true;
   }
+  /* Undo of removePart: the part comes back with its id and name, with the chapters that were in it. */
+  function restorePart(s, part, members, now) {
+    if (!part || findPart(s, part.id)) return false;
+    var ids = (members || []).filter(function (id) { return chapterIndex(s, id) >= 0; });
+    if (!ids.length) return false;
+    s.parts.push({ id: part.id, title: part.title || '' });
+    ids.forEach(function (id) { findChapter(s, id).part = part.id; });
+    tidyParts(s); touch(s, now);
+    return !!findPart(s, part.id);
+  }
   /* The chapter list in groups for the screen: [{ part (or null), chapters: [{ c, i }] }] — a new group wherever the
      part changes. */
   function chapterGroups(s) {
@@ -218,8 +233,10 @@
       if (ch.chapters.indexOf(cid) >= 0) cast.push(ch.id);
       ch.chapters = ch.chapters.filter(function (x) { return x !== cid; });
     });
-    var tp = c.part ? findPart(s, c.part) : null;
-    s.trash.unshift({ kind: 'chapter', at: iso(now), index: i, item: c, cast: cast, partTitle: tp ? tp.title : '' });
+    var tp = c.part ? findPart(s, c.part) : null, solo = !!tp && !s.chapters.some(function (x) { return x.part === c.part; });
+    var entry = { kind: 'chapter', at: iso(now), index: i, item: c, cast: cast };
+    if (solo) { entry.partTitle = tp.title; entry.partSolo = true; } // it was the part's only chapter: Undo brings the part back
+    s.trash.unshift(entry);
     tidyParts(s);
     touch(s, now);
     return true;
@@ -438,8 +455,8 @@
         // comes back too; otherwise it joins the part it lands in
         var own = t.item.part || '', prev = s.chapters[at - 1], next = s.chapters[at + 1];
         var inside = prev && next && (prev.part || '') === (next.part || ''); // landing in the middle of one part
-        if (own && !findPart(s, own) && !inside) s.parts.push({ id: own, title: t.partTitle || '' });
-        else if (!(own && findPart(s, own) && ((prev && prev.part === own) || (next && next.part === own)))) t.item.part = neighbourPart(s, at);
+        if (own && !findPart(s, own) && t.partSolo && !inside) s.parts.push({ id: own, title: t.partTitle || '' });
+        else if (!(own && findPart(s, own) && ((prev && prev.part === own) || (next && next.part === own)))) t.item.part = prev ? prev.part || '' : '';
         tidyParts(s);
       }
       if (t.kind === 'character') {
@@ -492,18 +509,18 @@
       // a part heading in a form that "Bring in a story from a text file" reads back as a part
       if (g.part) {
         var t = (g.part.title || '').trim(), n = s.parts.indexOf(g.part) + 1;
-        out.push('', '', /^part\b/i.test(t) ? t : 'Part ' + n + (t ? ': ' + t : ''));
+        out.push('', '', 'Part ' + n + (t ? ': ' + t : ''));
       }
       g.chapters.forEach(function (x) { out.push('', chapterHeading(s, x.c, x.i), '', x.c.body || ''); });
     });
     return out.join('\n').replace(/\n{4,}/g, '\n\n\n') + '\n';
   }
-  /* "Chapter 3" or "Chapter 3: The Storm" (a title that already is a heading, like "Prologue", stays as it is), so
+  /* "Chapter 3" or "Chapter 3: The Storm" (a title like "Prologue" or "Epilogue: After" stays as it is), so
      the text reads back into the same chapters. */
   function chapterHeading(s, c, i) {
     var t = (c.title || '').trim();
     if (!t) return 'Chapter ' + (i + 1);
-    return HEADING.test(t) && !/^\s*part\b/i.test(t) ? t : 'Chapter ' + (i + 1) + ': ' + t;
+    return /^(prologue|epilogue|interlude)\b/i.test(t) && HEADING.test(t) ? t : 'Chapter ' + (i + 1) + ': ' + t;
   }
   function fileName(title, ext) {
     var b = String(title || 'story').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'story';
@@ -513,13 +530,13 @@
   // ---------------------------------------------------------------- importing a story from a text file
   var NUMWORDS = 'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty';
   // a line on its own like "Chapter 3", "CHAPTER THREE: The Storm", "Chapter 12 - Home", "Prologue", "Epilogue"
-  var HEADING = new RegExp('^\\s*(?:(?:chapter|kabanata|part)\\s+(?:\\d{1,4}|[ivxlc]{1,7}|(?:' + NUMWORDS + ')(?:[- ](?:' + NUMWORDS + '))?)\\b(?:\\s*[:.\\-–—]\\s*(.{0,150}))?|(prologue|epilogue|interlude)\\b(?:\\s*[:.\\-–—]\\s*(.{0,150}))?)\\s*$', 'i');
+  var HEADING = new RegExp('^\\s*(?:(?:chapter|kabanata|part)\\s+(?:\\d{1,4}|[ivxlc]{1,7}|(?:' + NUMWORDS + ')(?:[- ](?:' + NUMWORDS + '))?)\\b(?:\\s*[:.\\-–—]\\s*(.{0,210}))?|(prologue|epilogue|interlude)\\b(?:\\s*[:.\\-–—]\\s*(.{0,210}))?)\\s*$', 'i');
   /* Splits a text into chapters at heading lines. Returns [{ title, body }] (one chapter if there are no headings).
      Text before the first heading becomes its own chapter only if it isn't just the story's title/blank. */
   function splitText(text, storyTitle) {
     var lines = String(text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n'), out = [], cur = { title: '', lines: [] }, found = 0;
     lines.forEach(function (ln) {
-      var m = ln.length <= 160 && HEADING.exec(ln);
+      var m = ln.length <= 240 && HEADING.exec(ln); // room for "Chapter 1234: " + a 200-letter title
       if (m) {
         out.push(cur); found++;
         // "Chapter 3" alone gets no title (the app numbers chapters by where they are); a name after it is kept
@@ -671,7 +688,7 @@
       seen[it.id] = 1;
       var e = { kind: t.kind, at: t.at, index: Math.max(0, Number(t.index) || 0), item: it };
       if (t.kind === 'chapter' && Array.isArray(t.cast)) e.cast = t.cast.filter(function (x) { return typeof x === 'string'; });
-      if (t.kind === 'chapter' && typeof t.partTitle === 'string') e.partTitle = t.partTitle.slice(0, 200);
+      if (t.kind === 'chapter' && t.partSolo === true) { e.partSolo = true; e.partTitle = str(t.partTitle, 200); }
       o.trash.push(e);
     });
     tidyParts(o);
@@ -730,7 +747,7 @@
     VERSION: VERSION, ROLES: ROLES, STORY_STATUSES: STORY_STATUSES, COVERS: COVERS,
     splitText: splitText, importStory: importStory,
     setPhoto: setPhoto, setLink: setLink, linksOf: linksOf, nameVariants: nameVariants, mentions: mentions, namedNotTicked: namedNotTicked,
-    startPart: startPart, renamePart: renamePart, removePart: removePart, partLabel: partLabel, findPart: findPart, chapterGroups: chapterGroups,
+    startPart: startPart, restorePart: restorePart, renamePart: renamePart, removePart: removePart, partLabel: partLabel, findPart: findPart, chapterGroups: chapterGroups,
     duplicateChapter: duplicateChapter, splitChapter: splitChapter, unsplit: unsplit, mergeWithNext: mergeWithNext, unmerge: unmerge, NOTE_TAGS: NOTE_TAGS, STATUSES: STATUSES, TRASH_DAYS: TRASH_DAYS,
     countWords: countWords, wordsToday: wordsToday, goalNumber: goalNumber, findInText: findInText, findInStory: findInStory,
     replaceInStory: replaceInStory, replaceUndo: replaceUndo,
