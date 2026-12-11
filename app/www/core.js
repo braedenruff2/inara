@@ -59,7 +59,7 @@
     var s = {
       id: newId('s', now), title: String(title || '').trim().slice(0, 200) || 'Untitled story',
       blurb: '', genre: '', plot: '', chapterGoal: 0, status: '', cover: '', created: iso(now), updated: iso(now),
-      chapters: [], characters: [], trash: []
+      chapters: [], characters: [], trash: [], parts: []
     };
     state.stories.unshift(s);
     addChapter(s, '', null, now);
@@ -117,23 +117,98 @@
   /* New chapter at the end, or right after the chapter `afterId`. */
   function addChapter(s, title, afterId, now) {
     now = now || new Date();
-    var c = { id: newId('c', now), title: String(title || '').slice(0, 200), body: '', notes: '', status: 'Draft', created: iso(now), updated: iso(now) };
+    var c = { id: newId('c', now), title: String(title || '').slice(0, 200), body: '', notes: '', status: 'Draft', part: '', created: iso(now), updated: iso(now) };
     var at = afterId ? chapterIndex(s, afterId) + 1 : s.chapters.length;
     if (at <= 0) at = s.chapters.length;
     s.chapters.splice(at, 0, c);
+    c.part = neighbourPart(s, at);
     touch(s, now);
     return c;
   }
-  /* Moves a chapter from one place to another (both 0-based; `to` is where it ends up). */
-  function moveChapter(s, from, to) {
+  /* Moves a chapter from one place to another (both 0-based; `to` is where it ends up). It joins the part it lands
+     in: `part` when given (the list knows which part heading it was dropped under), else the part of the chapter now
+     before it (or after it, at the top). */
+  function moveChapter(s, from, to, part) {
     var n = s.chapters.length;
     if (from < 0 || from >= n) return false;
     to = clampIndex(to, n - 1);
-    if (from === to) return false;
-    var c = s.chapters.splice(from, 1)[0];
+    var c = s.chapters[from];
+    if (from === to) {
+      if (typeof part !== 'string' || !partExists(s, part) || part === (c.part || '')) return false;
+      c.part = part; tidyParts(s); touch(s); return true;
+    }
+    s.chapters.splice(from, 1);
     s.chapters.splice(to, 0, c);
+    c.part = typeof part === 'string' && partExists(s, part) ? part : neighbourPart(s, to);
+    tidyParts(s);
     touch(s);
     return true;
+  }
+
+  // ---------------------------------------------------------------- parts (Part One, Act II…: headings that group chapters)
+  /* s.parts = [{ id, title }]; a chapter's `part` is a part id or ''. A part is the chapters that carry its id; the list
+     shows its heading above the first of them. */
+  function partExists(s, id) { return id === '' || (s.parts || []).some(function (p) { return p.id === id; }); }
+  function findPart(s, id) { var ps = s.parts || []; for (var i = 0; i < ps.length; i++) if (ps[i].id === id) return ps[i]; return null; }
+  /* The part a chapter at place `at` belongs with: the one before it, or (at the top) the one after it. */
+  function neighbourPart(s, at) {
+    var prev = s.chapters[at - 1], next = s.chapters[at + 1];
+    return prev ? prev.part || '' : next ? next.part || '' : '';
+  }
+  /* Drops parts no chapter is in, and chapters' links to parts that don't exist; parts sorted by where they start. */
+  function tidyParts(s) {
+    if (!Array.isArray(s.parts)) s.parts = [];
+    var first = {};
+    s.chapters.forEach(function (c, i) {
+      if (c.part && !findPart(s, c.part)) c.part = '';
+      if (c.part && !(c.part in first)) first[c.part] = i;
+    });
+    s.parts = s.parts.filter(function (p) { return p.id in first; }).sort(function (a, b) { return first[a.id] - first[b.id]; });
+  }
+  /* The heading shown for a part: its title, or "Part N" by its order. */
+  function partLabel(s, p) {
+    if (p.title && p.title.trim()) return p.title.trim();
+    return 'Part ' + ((s.parts || []).indexOf(p) + 1);
+  }
+  /* Starts a new part at a chapter: it and the chapters after it that were in the same part as it move to the new one. */
+  function startPart(s, cid, title, now) {
+    var i = chapterIndex(s, cid); if (i < 0) return null;
+    var old = s.chapters[i].part || '';
+    if (old && chapterIndex(s, cid) === firstChapterOf(s, old)) { // already the start of a part: just rename it
+      var ex = findPart(s, old);
+      if (typeof title === 'string' && title.trim()) ex.title = title.trim().slice(0, 200);
+      touch(s, now); return ex;
+    }
+    var p = { id: newId('g', now), title: String(title || '').trim().slice(0, 200) };
+    s.parts.push(p);
+    for (var k = i; k < s.chapters.length && (s.chapters[k].part || '') === old; k++) s.chapters[k].part = p.id;
+    tidyParts(s); touch(s, now);
+    return p;
+  }
+  function firstChapterOf(s, pid) { for (var i = 0; i < s.chapters.length; i++) if (s.chapters[i].part === pid) return i; return -1; }
+  function renamePart(s, pid, title, now) {
+    var p = findPart(s, pid); if (!p) return null;
+    p.title = String(title || '').trim().slice(0, 200); touch(s, now); return p;
+  }
+  /* Removes a part heading: its chapters stay where they are and join the part before (or none). */
+  function removePart(s, pid, now) {
+    var i = firstChapterOf(s, pid); if (i < 0 && !findPart(s, pid)) return false;
+    var to = i > 0 ? s.chapters[i - 1].part || '' : '';
+    s.chapters.forEach(function (c) { if (c.part === pid) c.part = to; });
+    s.parts = s.parts.filter(function (p) { return p.id !== pid; });
+    tidyParts(s); touch(s, now);
+    return true;
+  }
+  /* The chapter list in groups for the screen: [{ part (or null), chapters: [{ c, i }] }] — a new group wherever the
+     part changes. */
+  function chapterGroups(s) {
+    var out = [], cur = null;
+    s.chapters.forEach(function (c, i) {
+      var pid = c.part || '';
+      if (!cur || cur.pid !== pid) { cur = { pid: pid, part: pid ? findPart(s, pid) : null, chapters: [] }; out.push(cur); }
+      cur.chapters.push({ c: c, i: i });
+    });
+    return out;
   }
   function deleteChapter(s, cid, now) {
     var i = chapterIndex(s, cid);
@@ -143,7 +218,9 @@
       if (ch.chapters.indexOf(cid) >= 0) cast.push(ch.id);
       ch.chapters = ch.chapters.filter(function (x) { return x !== cid; });
     });
-    s.trash.unshift({ kind: 'chapter', at: iso(now), index: i, item: c, cast: cast });
+    var tp = c.part ? findPart(s, c.part) : null;
+    s.trash.unshift({ kind: 'chapter', at: iso(now), index: i, item: c, cast: cast, partTitle: tp ? tp.title : '' });
+    tidyParts(s);
     touch(s, now);
     return true;
   }
@@ -354,7 +431,17 @@
       if (t.item.id !== itemId) continue;
       s.trash.splice(i, 1);
       var list = t.kind === 'chapter' ? s.chapters : s.characters;
-      list.splice(clampIndex(t.index, list.length), 0, t.item);
+      var at = clampIndex(t.index, list.length);
+      list.splice(at, 0, t.item);
+      if (t.kind === 'chapter') {
+        // back in its own part if that part is still there next to it; if it was a part's only chapter, the part
+        // comes back too; otherwise it joins the part it lands in
+        var own = t.item.part || '', prev = s.chapters[at - 1], next = s.chapters[at + 1];
+        var inside = prev && next && (prev.part || '') === (next.part || ''); // landing in the middle of one part
+        if (own && !findPart(s, own) && !inside) s.parts.push({ id: own, title: t.partTitle || '' });
+        else if (!(own && findPart(s, own) && ((prev && prev.part === own) || (next && next.part === own)))) t.item.part = neighbourPart(s, at);
+        tidyParts(s);
+      }
       if (t.kind === 'character') {
         t.item.chapters = t.item.chapters.filter(function (cid) { return chapterIndex(s, cid) >= 0; });
       } else {
@@ -401,8 +488,22 @@
   function storyText(s) {
     var out = [s.title, ''];
     if (s.blurb) out.push(s.blurb, '');
-    s.chapters.forEach(function (c) { out.push('', chapterLabel(s, c), '', c.body || ''); });
+    chapterGroups(s).forEach(function (g) {
+      // a part heading in a form that "Bring in a story from a text file" reads back as a part
+      if (g.part) {
+        var t = (g.part.title || '').trim(), n = s.parts.indexOf(g.part) + 1;
+        out.push('', '', /^part\b/i.test(t) ? t : 'Part ' + n + (t ? ': ' + t : ''));
+      }
+      g.chapters.forEach(function (x) { out.push('', chapterHeading(s, x.c, x.i), '', x.c.body || ''); });
+    });
     return out.join('\n').replace(/\n{4,}/g, '\n\n\n') + '\n';
+  }
+  /* "Chapter 3" or "Chapter 3: The Storm" (a title that already is a heading, like "Prologue", stays as it is), so
+     the text reads back into the same chapters. */
+  function chapterHeading(s, c, i) {
+    var t = (c.title || '').trim();
+    if (!t) return 'Chapter ' + (i + 1);
+    return HEADING.test(t) && !/^\s*part\b/i.test(t) ? t : 'Chapter ' + (i + 1) + ': ' + t;
   }
   function fileName(title, ext) {
     var b = String(title || 'story').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'story';
@@ -424,23 +525,37 @@
         // "Chapter 3" alone gets no title (the app numbers chapters by where they are); a name after it is kept
         var t = (m[1] || m[3] || '').trim(), w = m[2] ? m[2].charAt(0).toUpperCase() + m[2].slice(1).toLowerCase() : '';
         cur = { title: (w ? w + (t ? ': ' + t : '') : t).slice(0, 200), lines: [] };
+        if (/^\s*part\b/i.test(ln)) cur.part = true; // "Part Two: …" starts a part (its text, if any, is a chapter)
       } else cur.lines.push(ln);
     });
     out.push(cur);
-    var res = out.map(function (c) { return { title: c.title, body: c.lines.join('\n').replace(/^\s*\n/, '').replace(/\s+$/, '') }; });
+    var res = out.map(function (c) {
+      var o = { title: c.title, body: c.lines.join('\n').replace(/^\s*\n/, '').replace(/\s+$/, '') };
+      if (c.part) o.part = true;
+      return o;
+    });
     if (found) {
       var first = res[0], head = first.body.trim();
       // the story's title on its own before the first heading isn't a chapter (anything else is kept)
       if (!first.title && (!head || head.toLowerCase() === String(storyTitle || '').trim().toLowerCase())) res.shift();
     }
-    return res.filter(function (c, i) { return c.body || c.title || res.length === 1; });
+    return res.filter(function (c, i) { return c.body || c.title || c.part || res.length === 1; });
   }
   /* A new story from a text file: chapters split at headings ("Chapter 1", "Prologue"…). */
   function importStory(state, text, title, now) {
     var parts = splitText(text, title);
     var s = addStory(state, title, now);
     s.chapters = [];
-    (parts.length ? parts : [{ title: '', body: '' }]).forEach(function (p) { var c = addChapter(s, p.title, null, now); c.body = p.body; });
+    var part = '';
+    (parts.length ? parts : [{ title: '', body: '' }]).forEach(function (p) {
+      if (p.part) {
+        var g = { id: newId('g', now), title: p.title }; s.parts.push(g); part = g.id;
+        if (!p.body) return; // just the heading: the chapters after it are in this part
+      }
+      var c = addChapter(s, p.title, null, now); c.body = p.body; c.part = part;
+    });
+    if (!s.chapters.length) addChapter(s, '', null, now);
+    tidyParts(s);
     return s;
   }
 
@@ -513,7 +628,7 @@
   function cleanChapter(c) {
     if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !c.id) return null;
     return { id: c.id.slice(0, 60), title: str(c.title, 200), body: str(c.body), notes: str(c.notes), status: STATUSES.indexOf(c.status) >= 0 ? c.status : 'Draft',
-      created: isDate(c.created) ? c.created : iso(), updated: isDate(c.updated) ? c.updated : iso() };
+      part: str(c.part, 60), created: isDate(c.created) ? c.created : iso(), updated: isDate(c.updated) ? c.updated : iso() };
   }
   function cleanCharacter(ch) {
     if (!ch || typeof ch !== 'object' || typeof ch.id !== 'string' || !ch.id) return null;
@@ -538,8 +653,11 @@
     var o = { id: s.id.slice(0, 60), title: str(s.title, 200) || 'Untitled story', blurb: str(s.blurb), genre: str(s.genre, 120),
       plot: str(s.plot), chapterGoal: goalNumber(s.chapterGoal), status: STORY_STATUSES.indexOf(s.status) >= 0 ? s.status : '',
       cover: COVERS.indexOf(s.cover) >= 0 ? s.cover : '', created: isDate(s.created) ? s.created : iso(), updated: isDate(s.updated) ? s.updated : iso(),
-      chapters: [], characters: [], trash: [] };
-    var seen = {};
+      chapters: [], characters: [], trash: [], parts: [] };
+    var seen = {}, pseen = {};
+    (Array.isArray(s.parts) ? s.parts : []).forEach(function (p) {
+      if (p && typeof p.id === 'string' && p.id && !pseen[p.id]) { pseen[p.id] = 1; o.parts.push({ id: p.id.slice(0, 60), title: str(p.title, 200) }); }
+    });
     (Array.isArray(s.chapters) ? s.chapters : []).forEach(function (c) { c = cleanChapter(c); if (c && !seen[c.id]) { seen[c.id] = 1; o.chapters.push(c); } });
     (Array.isArray(s.characters) ? s.characters : []).forEach(function (c) {
       c = cleanCharacter(c); if (!c || seen[c.id]) return; seen[c.id] = 1;
@@ -553,8 +671,10 @@
       seen[it.id] = 1;
       var e = { kind: t.kind, at: t.at, index: Math.max(0, Number(t.index) || 0), item: it };
       if (t.kind === 'chapter' && Array.isArray(t.cast)) e.cast = t.cast.filter(function (x) { return typeof x === 'string'; });
+      if (t.kind === 'chapter' && typeof t.partTitle === 'string') e.partTitle = t.partTitle.slice(0, 200);
       o.trash.push(e);
     });
+    tidyParts(o);
     return o;
   }
   function validate(raw) {
@@ -610,6 +730,7 @@
     VERSION: VERSION, ROLES: ROLES, STORY_STATUSES: STORY_STATUSES, COVERS: COVERS,
     splitText: splitText, importStory: importStory,
     setPhoto: setPhoto, setLink: setLink, linksOf: linksOf, nameVariants: nameVariants, mentions: mentions, namedNotTicked: namedNotTicked,
+    startPart: startPart, renamePart: renamePart, removePart: removePart, partLabel: partLabel, findPart: findPart, chapterGroups: chapterGroups,
     duplicateChapter: duplicateChapter, splitChapter: splitChapter, unsplit: unsplit, mergeWithNext: mergeWithNext, unmerge: unmerge, NOTE_TAGS: NOTE_TAGS, STATUSES: STATUSES, TRASH_DAYS: TRASH_DAYS,
     countWords: countWords, wordsToday: wordsToday, goalNumber: goalNumber, findInText: findInText, findInStory: findInStory,
     replaceInStory: replaceInStory, replaceUndo: replaceUndo,

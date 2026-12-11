@@ -709,6 +709,64 @@ async function noSideScroll(page) {
       await ctx.close();
     }
 
+    // ---- parts: headings that group chapters; drag a chapter into another part; remove + undo; the chapter picker
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      await page.click('#new-story'); await page.fill('#pt', 'Parted'); await page.click('#pt-ok');
+      await page.waitForSelector('#ch-body');
+      for (const w of ['One.', 'Two.', 'Three.', 'Four.']) {
+        await page.fill('#ch-body', w);
+        if (w !== 'Four.') { await page.click('#next-new'); await page.waitForFunction(() => document.querySelector('#ch-body').value === ''); }
+      }
+      await page.click('a[aria-label="Back to chapters"]');
+      await page.waitForSelector('#chapter-list');
+      assert.strictEqual(await page.locator('.part-head').count(), 0);
+      await page.getByText('Start a part here').first().waitFor(); // the hint under the list
+      // part 1 at chapter 1 (no name), part 2 "The Fall" at chapter 3
+      await page.locator('[data-more]').nth(0).click(); await page.click('#m-part');
+      await page.click('#pt-ok');
+      await page.locator('[data-more]').nth(2).click(); await page.click('#m-part');
+      await page.fill('#pt', 'The Fall'); await page.click('#pt-ok');
+      const heads = () => page.$$eval('.part-head .part-ttl', els => els.map(e => e.textContent));
+      const layout = () => page.$$eval('#chapter-list > li', els => els.map(e => e.matches('.part-head') ? '[' + e.querySelector('.part-ttl').textContent + ']' : e.querySelector('.ttl').textContent));
+      assert.deepStrictEqual(await heads(), ['Part 1', 'The Fall']);
+      assert.deepStrictEqual(await layout(), ['[Part 1]', 'Chapter 1', 'Chapter 2', '[The Fall]', 'Chapter 3', 'Chapter 4']);
+      assert.ok((await page.textContent('.part-head')).includes('2 chapters'));
+      await noSideScroll(page);
+      // drag chapter 1 down past "The Fall": it joins that part
+      await dragHandle(page, 0, 2);
+      assert.deepStrictEqual(await layout(), ['[Part 1]', 'Chapter 1', '[The Fall]', 'Chapter 2', 'Chapter 3', 'Chapter 4']);
+      assert.ok((await page.textContent('#toast')).includes('Moved into “The Fall”'));
+      // drag the last chapter of part 1 just below the heading after it: same place, other part; part 1 is then empty and goes
+      await dragHandle(page, 0, 1);
+      assert.deepStrictEqual(await layout(), ['[The Fall]', 'Chapter 1', 'Chapter 2', 'Chapter 3', 'Chapter 4']);
+      // the editor's chapter picker groups by part
+      await page.click('.chapter-link >> nth=0');
+      await page.waitForSelector('#ch-body');
+      assert.deepStrictEqual(await page.$$eval('#jump optgroup', g => g.map(x => x.label)), ['The Fall']);
+      await page.selectOption('#jump', { index: 3 });
+      await page.waitForFunction(() => document.querySelector('#ch-body').value === 'Four.');
+      await page.click('a[aria-label="Back to chapters"]');
+      await page.waitForSelector('#chapter-list');
+      // rename, remove the heading, undo
+      await page.click('[data-part-more]'); await page.click('#pm-rename');
+      await page.fill('#pt', 'Book One'); await page.click('#pt-ok');
+      assert.deepStrictEqual(await heads(), ['Book One']);
+      await page.click('[data-part-more]'); await page.click('#pm-del');
+      assert.strictEqual(await page.locator('.part-head').count(), 0);
+      await page.click('#toast button');
+      assert.deepStrictEqual(await layout(), ['[Book One]', 'Chapter 1', 'Chapter 2', 'Chapter 3', 'Chapter 4']);
+      // it is saved: after a reload the part is still there
+      await page.waitForSelector('#saved:has-text("Saved")', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(1500);
+      await page.reload(); await page.waitForSelector('html[data-ready]');
+      await page.waitForSelector('#chapter-list');
+      assert.deepStrictEqual(await heads(), ['Book One']);
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
     // ---- every file the app uses is kept for offline use (sw.js FILES matches app/www)
     {
       const root = path.join(__dirname, '..', 'app', 'www');

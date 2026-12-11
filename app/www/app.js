@@ -353,7 +353,17 @@
     var html = topbar({ back: '#/', title: s.title }) + storyTabs(s, 'chapters') + '<main class="page">' +
       '<button type="button" class="btn primary big" id="new-chapter">+ New chapter</button>';
     if (!s.chapters.length) html += '<p class="empty">No chapters yet.</p>';
-    html += '<ol class="rows chapters" id="chapter-list" aria-label="Chapters">' + s.chapters.map(function (c, i) {
+    html += '<ol class="rows chapters" id="chapter-list" aria-label="Chapters">' + C.chapterGroups(s).map(function (g) {
+      var head = '';
+      if (g.part) {
+        var pw = g.chapters.reduce(function (a, x) { return a + C.wordCount(x.c.body); }, 0);
+        head = '<li class="part-head" data-part="' + g.part.id + '"><span class="grow"><span class="part-ttl">' + esc(C.partLabel(s, g.part)) + '</span>' +
+          '<span class="meta">' + plural(g.chapters.length, 'chapter') + ' · ' + fmtWords(pw) + '</span></span>' +
+          '<button type="button" class="icon more" data-part-more="' + g.part.id + '" aria-label="More for ' + esc(C.partLabel(s, g.part)) + '">⋯</button></li>';
+      }
+      return head + g.chapters.map(function (x) { return chapterRow(x.c, x.i); }).join('');
+    }).join('') + '</ol>';
+    function chapterRow(c, i) {
       var w = C.wordCount(c.body);
       return '<li class="row" data-id="' + c.id + '">' +
         '<span class="handle" aria-hidden="true" title="Drag to move">≡</span>' +
@@ -361,15 +371,57 @@
         '<span class="ttl">' + esc(c.title.trim() || 'Chapter ' + (i + 1)) + '</span>' +
         '<span class="meta">' + fmtWords(w) + (c.status === 'Done' ? ' · <span class="done">Done</span>' : '') + (c.notes && c.notes.trim() ? ' · notes' : '') + '</span></a>' +
         '<button type="button" class="icon more" data-more="' + c.id + '" aria-label="More for ' + esc(C.chapterLabel(s, c)) + '">⋯</button></li>';
-    }).join('') + '</ol>';
-    html += '<p class="center meta">' + fmtWords(C.storyWords(s)) + ' in all · drag ≡ to move a chapter</p>';
+    }
+    html += '<p class="center meta">' + fmtWords(C.storyWords(s)) + ' in all · drag ≡ to move a chapter' + (s.parts.length ? ' (also into another part)' : '') + '</p>';
+    if (s.chapters.length > 1 && !s.parts.length) html += '<p class="center meta">Group chapters into parts: ⋯ on a chapter > Start a part here</p>';
     var tc = s.trash.filter(function (t) { return t.kind === 'chapter'; }).length;
     if (tc) html += '<p class="center"><a href="#/s/' + s.id + '/trash">Deleted chapters (' + tc + ')</a></p>';
     html += '</main>';
     view.innerHTML = html;
     $('#new-chapter').onclick = function () { var c = C.addChapter(s, ''); changed(); go('#/s/' + s.id + '/c/' + c.id); };
     $all('[data-more]', view).forEach(function (b) { b.onclick = function () { chapterMenu(s, b.getAttribute('data-more')); }; });
-    enableDrag($('#chapter-list'), function (from, to) { if (C.moveChapter(s, from, to)) { changed(); renderChapters(s); toast('Chapter moved'); } });
+    $all('[data-part-more]', view).forEach(function (b) { b.onclick = function () { partMenu(s, b.getAttribute('data-part-more')); }; });
+    enableDrag($('#chapter-list'), function (from, to, row) {
+      // the part it was dropped in: the nearest part heading above it (none above = no part)
+      var part = '', el = row.previousElementSibling;
+      while (el && !el.hasAttribute('data-part')) el = el.previousElementSibling;
+      if (el) part = el.getAttribute('data-part');
+      var was = s.chapters[from].part || '';
+      if (C.moveChapter(s, from, to, part)) {
+        changed(); renderChapters(s);
+        var p = part && C.findPart(s, part);
+        toast(part !== was ? (p ? 'Moved into “' + C.partLabel(s, p) + '”' : 'Moved out of the part') : 'Chapter moved');
+      } else renderChapters(s);
+    });
+  }
+
+  /* A part heading's menu: rename, or remove the heading (the chapters stay). */
+  function partMenu(s, pid) {
+    var p = C.findPart(s, pid); if (!p) return;
+    openSheet('<h2>' + esc(C.partLabel(s, p)) + '</h2><p class="hint">A part groups the chapters under its heading. Drag a chapter under another heading to move it into that part.</p>' +
+      '<div class="menu">' +
+      '<button type="button" class="btn" id="pm-rename">Rename part</button>' +
+      '<button type="button" class="btn danger" id="pm-del">Remove this part heading</button>' +
+      '</div><div class="row-buttons"><button type="button" class="btn" data-close>Close</button></div>',
+    function (el) {
+      $('#pm-rename', el).onclick = function () {
+        closeSheet();
+        promptText('Rename part', 'Part name', p.title, 'Save', function (v) { C.renamePart(s, pid, v); changed(); renderChapters(s); }, { placeholder: 'Part ' + (s.parts.indexOf(p) + 1) });
+      };
+      $('#pm-del', el).onclick = function () {
+        closeSheet();
+        var title = p.title, members = s.chapters.filter(function (c) { return c.part === pid; }).map(function (c) { return c.id; });
+        C.removePart(s, pid); changed(); renderChapters(s);
+        toast('Part heading removed (chapters kept)', 'Undo', function () {
+          if (!members.length || C.chapterIndex(s, members[0]) < 0) return;
+          var np = C.startPart(s, members[0], title);
+          // only the chapters that were in it go back in it
+          s.chapters.forEach(function (c) { if (c.part === np.id && members.indexOf(c.id) < 0) c.part = ''; });
+          members.forEach(function (id) { var c = C.findChapter(s, id); if (c) c.part = np.id; });
+          changed(); renderChapters(s);
+        });
+      };
+    });
   }
 
   function chapterMenu(s, cid) {
@@ -384,6 +436,7 @@
       '<button type="button" class="btn" id="m-down"' + (i === n - 1 ? ' disabled' : '') + '>Move down</button>' +
       '<label class="field inline"><span>Move to place</span><select id="m-to">' + opts + '</select></label>' +
       '<button type="button" class="btn" id="m-after">New chapter after this one</button>' +
+      '<button type="button" class="btn" id="m-part">' + (c.part && C.findPart(s, c.part) && (i === 0 || s.chapters[i - 1].part !== c.part) ? 'Rename this part' : 'Start a part here') + '</button>' +
       '<button type="button" class="btn" id="m-notes">Chapter notes' + (c.notes && c.notes.trim() ? ' ✓' : '') + '</button>' +
       '<button type="button" class="btn" id="m-dup">Duplicate</button>' +
       '<button type="button" class="btn" id="m-merge"' + (i === n - 1 ? ' disabled' : '') + '>Join with the next chapter</button>' +
@@ -402,6 +455,16 @@
       $('#m-to', p).onchange = function () { move(+this.value); };
       $('#m-after', p).onclick = function () { closeSheet(); var nc = C.addChapter(s, '', cid); changed(); go('#/s/' + s.id + '/c/' + nc.id); };
       $('#m-notes', p).onclick = function () { chapterNotes(s, cid, function () { renderChapters(s); }); };
+      $('#m-part', p).onclick = function () {
+        closeSheet();
+        var starts = c.part && (i === 0 || s.chapters[i - 1].part !== c.part), cur = starts ? C.findPart(s, c.part) : null;
+        var nth = cur ? s.parts.indexOf(cur) + 1 : s.chapters.slice(0, i).reduce(function (a, x, k) { return a + (x.part && (k === 0 || s.chapters[k - 1].part !== x.part) ? 1 : 0); }, 0) + 1;
+        promptText(cur ? 'Rename part' : 'Start a part here', 'Part name (optional)', cur ? cur.title : '', cur ? 'Save' : 'Start part', function (v) {
+          if (cur) C.renamePart(s, cur.id, v); else C.startPart(s, cid, v);
+          changed(); renderChapters(s);
+          if (!cur) toast('Part started: this chapter and the ones after it');
+        }, { placeholder: 'Part ' + nth + ', or a name like “Book One”' });
+      };
       $('#m-dup', p).onclick = function () { closeSheet(); var d = C.duplicateChapter(s, cid); changed(); renderChapters(s); toast('Copy added as chapter ' + (C.chapterIndex(s, d.id) + 1)); };
       $('#m-merge', p).onclick = function () { closeSheet(); joinNext(s, cid); };
       $('#m-status', p).onclick = function () { closeSheet(); C.updateChapter(s, cid, { status: c.status === 'Done' ? 'Draft' : 'Done' }); changed(); renderChapters(s); };
@@ -446,7 +509,7 @@
     if (!list) return;
     $all('.handle', list).forEach(function (h) {
       h.addEventListener('pointerdown', function (e) {
-        var row = h.closest('li'), rows = $all('li', list), from = rows.indexOf(row);
+        var row = h.closest('li'), rows = $all('li[data-id]', list), from = rows.indexOf(row);
         if (from < 0) return;
         e.preventDefault();
         try { h.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
@@ -481,8 +544,9 @@
           row.style.transform = '';
           row.classList.remove('dragging');
           list.classList.remove('drag-on');
-          var to = $all('li', list).indexOf(row);
-          if (to !== from) done(from, to);
+          var to = $all('li[data-id]', list).indexOf(row);
+          // also when it stays in place among the chapters but crossed a part heading
+          done(from, to, row);
         }
         document.addEventListener('pointermove', move);
         document.addEventListener('pointerup', up);
@@ -510,7 +574,10 @@
     var c = C.findChapter(s, cid);
     if (!c) { go('#/s/' + s.id); return; }
     var nb = C.neighbours(s, cid);
-    var opts = s.chapters.map(function (x, i) { return '<option value="' + x.id + '"' + (x.id === cid ? ' selected' : '') + '>' + (i + 1) + '. ' + esc(x.title.trim() || 'Chapter ' + (i + 1)) + '</option>'; }).join('');
+    var opts = C.chapterGroups(s).map(function (g) {
+      var o = g.chapters.map(function (y) { var x = y.c, i = y.i; return '<option value="' + x.id + '"' + (x.id === cid ? ' selected' : '') + '>' + (i + 1) + '. ' + esc(x.title.trim() || 'Chapter ' + (i + 1)) + '</option>'; }).join('');
+      return g.part ? '<optgroup label="' + esc(C.partLabel(s, g.part)) + '">' + o + '</optgroup>' : o;
+    }).join('');
     var inCh = C.charactersIn(s, cid);
     view.innerHTML = '<div class="editor' + (focusMode ? ' focus' : '') + '">' +
       '<header class="top"><a class="icon" href="#/s/' + s.id + '" aria-label="Back to chapters">←</a>' +

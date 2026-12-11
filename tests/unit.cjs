@@ -167,7 +167,9 @@ t('text export and file names', () => {
   C.addChapter(s, '');
   const txt = C.storyText(s);
   assert.ok(/^My: Story\?\n/.test(txt));
-  assert.ok(txt.indexOf('Start\n\nFirst words.') > 0);
+  assert.ok(txt.indexOf('\nChapter 1: Start\n\nFirst words.') > 0); // reads back as the same chapters
+  const s2 = C.importStory(C.defaults(), txt, s.title);
+  assert.deepStrictEqual(s2.chapters.map(c => [c.title, c.body]), [['Start', 'First words.']]); // (an empty chapter isn't brought back)
   assert.ok(txt.indexOf('Chapter 2') > 0);
   assert.strictEqual(C.fileName(s.title, '.txt'), 'My Story.txt');
   assert.strictEqual(C.fileName('///', '.txt'), 'story.txt');
@@ -340,7 +342,7 @@ t('importing a text file: chapters split at headings', () => {
   assert.deepStrictEqual(C.splitText(txt, 'My Tale'), [
     { title: 'The Storm', body: 'It rained.' }, { title: '', body: 'Sun.' }, { title: 'Home', body: 'Back.' },
     { title: 'Epilogue', body: 'End.\nThe chapter 4 was long.' }, { title: '', body: 'Wakas.' }, { title: '', body: 'Late.' },
-    { title: 'Away', body: 'Gone.' }]);
+    { title: 'Away', body: 'Gone.', part: true }]); // "Part IV: Away" starts a part; its text is a chapter in it
   // text before the first heading that isn't just the title is kept as its own chapter
   assert.deepStrictEqual(C.splitText('A note first.\nChapter 1\nGo.', 'X').map(c => c.body), ['A note first.', 'Go.']);
   assert.deepStrictEqual(C.splitText('For my mother\nChapter 1\nGo.', 'X').map(c => c.body), ['For my mother', 'Go.']); // a dedication is kept
@@ -366,6 +368,97 @@ t('character photo: only a small JPEG data URL is kept', () => {
   const bad = C.validate({ stories: [{ id: 's', characters: [{ id: 'p', name: 'X', photo: '" onerror="alert(1)' }] }] });
   assert.strictEqual(bad.stories[0].characters[0].photo, undefined);
   assert.ok(C.setPhoto(s, p.id, '')); assert.strictEqual(p.photo, undefined);
+});
+
+t('parts: start, label, groups, rename, remove', () => {
+  const st = C.defaults(), s = C.addStory(st, 'S');
+  const c1 = s.chapters[0], c2 = C.addChapter(s, 'B'), c3 = C.addChapter(s, 'C'), c4 = C.addChapter(s, 'D');
+  assert.deepStrictEqual(s.parts, []);
+  assert.strictEqual(c1.part, '');
+  const p1 = C.startPart(s, c1.id, '');
+  assert.deepStrictEqual(s.chapters.map(c => c.part), [p1.id, p1.id, p1.id, p1.id]); // the whole run moves in
+  const p2 = C.startPart(s, c3.id, '  The Fall ');
+  assert.strictEqual(p2.title, 'The Fall');
+  assert.deepStrictEqual(s.chapters.map(c => c.part), [p1.id, p1.id, p2.id, p2.id]);
+  assert.strictEqual(C.partLabel(s, p1), 'Part 1');
+  assert.strictEqual(C.partLabel(s, p2), 'The Fall');
+  const g = C.chapterGroups(s);
+  assert.strictEqual(g.length, 2);
+  assert.strictEqual(g[1].part, p2); assert.deepStrictEqual(g[1].chapters.map(x => x.i), [2, 3]);
+  // starting a part where one already starts just renames it
+  assert.strictEqual(C.startPart(s, c3.id, 'Fallen'), p2); assert.strictEqual(s.parts.length, 2); assert.strictEqual(p2.title, 'Fallen');
+  // a new chapter joins the part it is added in
+  assert.strictEqual(C.addChapter(s, 'E').part, p2.id);
+  assert.strictEqual(C.addChapter(s, 'A2', c1.id).part, p1.id);
+  C.renamePart(s, p1.id, 'Beginnings'); assert.strictEqual(C.partLabel(s, p1), 'Beginnings');
+  // removing a part: its chapters stay and join the part before (none here, so no part)
+  assert.ok(C.removePart(s, p1.id));
+  assert.deepStrictEqual(s.parts.map(p => p.id), [p2.id]);
+  assert.deepStrictEqual(s.chapters.map(c => c.part), ['', '', '', p2.id, p2.id, p2.id]);
+  assert.strictEqual(C.partLabel(s, p2), 'Fallen');
+  assert.ok(C.removePart(s, p2.id));
+  assert.ok(s.chapters.every(c => c.part === ''));
+  void c2; void c4;
+});
+
+t('parts: moving chapters between parts, deleting and restoring', () => {
+  const st = C.defaults(), s = C.addStory(st, 'S');
+  const a = s.chapters[0], b = C.addChapter(s, 'B'), c = C.addChapter(s, 'C'), d = C.addChapter(s, 'D');
+  const p1 = C.startPart(s, a.id, 'One'), p2 = C.startPart(s, c.id, 'Two');
+  // moved without saying where: joins the part of the chapter before it
+  assert.ok(C.moveChapter(s, 0, 2)); // A after C
+  assert.deepStrictEqual(s.chapters.map(x => x.title), ['B', 'C', '', 'D']);
+  assert.strictEqual(a.part, p2.id);
+  // moved to the top: joins the part after it
+  assert.ok(C.moveChapter(s, 3, 0)); assert.strictEqual(d.part, p1.id);
+  // the same place but a different part (dragged just below the next heading)
+  const ib = C.chapterIndex(s, b.id); // B is the last of part One
+  assert.ok(C.moveChapter(s, ib, ib, p2.id)); assert.strictEqual(b.part, p2.id);
+  assert.ok(!C.moveChapter(s, ib, ib, p2.id)); // nothing changes the second time
+  // the last chapter leaving a part removes the part
+  assert.deepStrictEqual(s.chapters.map(x => x.part), [p1.id, p2.id, p2.id, p2.id]);
+  assert.ok(C.moveChapter(s, 0, 1)); // D goes into part Two
+  assert.deepStrictEqual(s.parts.map(p => p.id), [p2.id]);
+  // delete a part's only chapter and restore it: the part comes back with its name
+  const p3 = C.startPart(s, s.chapters[3].id, 'Three'), last = s.chapters[3];
+  C.deleteChapter(s, last.id);
+  assert.deepStrictEqual(s.parts.map(p => p.id), [p2.id]);
+  C.restoreFromTrash(s, last.id);
+  assert.strictEqual(last.part, p3.id); assert.strictEqual(C.findPart(s, p3.id).title, 'Three');
+  // restoring into the middle of another part joins that part
+  const mid = s.chapters[1]; C.deleteChapter(s, mid.id);
+  mid.part = 'gone'; // its part was removed meanwhile
+  C.restoreFromTrash(s, mid.id); assert.strictEqual(mid.part, p2.id);
+  void c;
+});
+
+t('parts: kept by validate, old files load, export and import round trip', () => {
+  const st = C.defaults(), s = C.addStory(st, 'Tale');
+  C.updateChapter(s, s.chapters[0].id, { body: 'Once.' });
+  const c2 = C.addChapter(s, 'Storm'); C.updateChapter(s, c2.id, { body: 'Rain.' });
+  const c3 = C.addChapter(s, ''); C.updateChapter(s, c3.id, { body: 'Sun.' });
+  C.startPart(s, s.chapters[0].id, ''); C.startPart(s, c2.id, 'The Fall');
+  const v = C.validate(JSON.parse(JSON.stringify(st)));
+  assert.deepStrictEqual(v.stories[0].parts, s.parts);
+  assert.deepStrictEqual(v.stories[0].chapters.map(c => c.part), s.chapters.map(c => c.part));
+  // damaged: a chapter pointing at a part that isn't there, a part no chapter is in, junk
+  const raw = JSON.parse(JSON.stringify(st));
+  raw.stories[0].chapters[0].part = 'nope'; raw.stories[0].parts.push({ id: 'empty', title: 'x' }, null, { id: 5 });
+  const v2 = C.validate(raw).stories[0];
+  assert.strictEqual(v2.chapters[0].part, '');
+  assert.deepStrictEqual(v2.parts.map(p => p.title), ['The Fall']);
+  // a file from before parts existed loads with no parts
+  const old = C.validate({ stories: [{ id: 's1', title: 'Old', chapters: [{ id: 'c1', title: '', body: 'x' }] }] }).stories[0];
+  assert.deepStrictEqual(old.parts, []); assert.strictEqual(old.chapters[0].part, '');
+  // export shows part headings; importing that text gives the same parts back
+  const txt = C.storyText(s);
+  assert.ok(/\nPart 1\n/.test(txt) && /\nPart 2: The Fall\n/.test(txt), txt);
+  const st2 = C.defaults(), s2 = C.importStory(st2, txt, 'Tale');
+  assert.deepStrictEqual(s2.chapters.map(c => c.body), ['Once.', 'Rain.', 'Sun.']);
+  assert.deepStrictEqual(s2.parts.map(p => C.partLabel(s2, p)), ['Part 1', 'The Fall']);
+  assert.deepStrictEqual(s2.chapters.map(c => s2.parts.findIndex(p => p.id === c.part)), [0, 1, 1]);
+  // a file that is only a part heading still gives a chapter to write in
+  assert.strictEqual(C.importStory(C.defaults(), 'Part 1', 'X').chapters.length, 1);
 });
 
 console.log('unit: ' + n + ' tests passed');

@@ -16,6 +16,11 @@ _to_delete/android-version-2026-12-02 on the PC.)
 - **Chapters**: **+ New chapter**; drag a chapter by its ≡ handle to move it anywhere (the list scrolls while
   dragging), or ⋯ > Move up / Move down / Move to place, rename, add a chapter after this one, mark done, delete (with
   Undo; deleted chapters wait 30 days in "Deleted chapters", and Undo brings back who was in them).
+- **Parts** (Part One, Book Two, Act III…): chapter ⋯ > Start a part here puts that chapter and the ones after it under
+  a heading (name optional: "Part 2" otherwise). Drag a chapter under another heading to move it into that part; a
+  part's ⋯ renames it or removes the heading (chapters stay; Undo). The writing screen's chapter picker is grouped by
+  part, export writes "Part 2: Name" headings and "Bring in a story" reads them back as parts. Stored as story.parts
+  [{id,title}] + chapter.part (id or ''); parts with no chapters are dropped (core.js tidyParts).
 - **Writing screen**: title + text, saves as she types, word count, **‹ Prev / Next ›**, a chapter picker to jump
   anywhere, **+ New chapter** at the end of the story. It follows the keyboard (visualViewport).
 - **Characters**: grouped by role (Main, Supporting, Minor, Other): name, age, looks, personality, backstory, what
@@ -32,7 +37,8 @@ _to_delete/android-version-2026-12-02 on the PC.)
 - **Characters, more**: a photo (tap the avatar; cropped and shrunk, kept in backups); "Also called" names; names found in a chapter's text are offered for ticking (☺ sheet and the
   character's page); relationships ("What is Mara to Ben?"), shown on both characters; a "Who's in which chapter" table.
 - **Bring in a story** (library, below the stories): a .txt file becomes a new story, split into chapters at lines like
-  "Chapter 3", "CHAPTER THREE: Title", "Kabanata 5", "Prologue" (Windows text files keep their quotes and accents).
+  "Chapter 3", "CHAPTER THREE: Title", "Kabanata 5", "Prologue" (Windows text files keep their quotes and accents), and at "Part Two: Name" lines into parts. Export (Details) writes "Chapter 3: Title"
+  headings so an exported story comes back as the same chapters.
 - **Saving safety**: a dropped database connection is reopened; a failed save shows "Not saved" and retries every few
   seconds and when she leaves the app; updates only switch when everything is saved; a restore (or saving over stories
   that couldn't be opened) stops if the safety copy can't be made; copies before a restore / of damaged data are kept.
