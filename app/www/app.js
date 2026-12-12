@@ -250,7 +250,8 @@
   function upFrom(h) {
     var m;
     if ((m = h.match(/^#\/s\/([^/]+)\/(c|p)\/[^/]+$/))) return '#/s/' + m[1] + (m[2] === 'p' ? '/characters' : '');
-    if ((m = h.match(/^#\/s\/([^/]+)\/(characters|details|trash)$/))) return '#/s/' + m[1];
+    if ((m = h.match(/^#\/s\/([^/]+)\/w\/[^/]+$/))) return '#/s/' + m[1] + '/world';
+    if ((m = h.match(/^#\/s\/([^/]+)\/(characters|details|trash|world)$/))) return '#/s/' + m[1];
     return '#/';
   }
 
@@ -346,7 +347,7 @@
   // ---------------------------------------------------------------- story
   function storyTabs(s, tab) {
     function t(id, label, href) { return '<a role="tab" href="' + href + '" class="tab' + (tab === id ? ' on' : '') + '" aria-selected="' + (tab === id) + '">' + label + '</a>'; }
-    return '<nav class="tabs" role="tablist">' + t('chapters', 'Chapters', '#/s/' + s.id) + t('characters', 'Characters', '#/s/' + s.id + '/characters') + t('details', 'Details', '#/s/' + s.id + '/details') + '</nav>';
+    return '<nav class="tabs" role="tablist">' + t('chapters', 'Chapters', '#/s/' + s.id) + t('characters', 'Characters', '#/s/' + s.id + '/characters') + t('world', 'World', '#/s/' + s.id + '/world') + t('details', 'Details', '#/s/' + s.id + '/details') + '</nav>';
   }
 
   function renderChapters(s) {
@@ -549,16 +550,16 @@
   }
 
   function renderStoryTrash(s) {
-    var html = topbar({ back: '#/s/' + s.id, title: 'Deleted from “' + s.title + '”' }) + '<main class="page"><p class="hint">Deleted chapters and characters stay here for ' + C.TRASH_DAYS + ' days.</p>';
+    var html = topbar({ back: '#/s/' + s.id, title: 'Deleted from “' + s.title + '”' }) + '<main class="page"><p class="hint">Deleted chapters, characters and world entries stay here for ' + C.TRASH_DAYS + ' days.</p>';
     if (!s.trash.length) html += '<p class="empty">Nothing here.</p>';
     html += '<ul class="rows">' + s.trash.map(function (t) {
-      var name = t.kind === 'chapter' ? (t.item.title || 'Untitled chapter') + ' · ' + fmtWords(C.wordCount(t.item.body)) : t.item.name + ' (character)';
+      var name = t.kind === 'chapter' ? (t.item.title || 'Untitled chapter') + ' · ' + fmtWords(C.wordCount(t.item.body)) : t.item.name + (t.kind === 'world' ? ' (' + t.item.kind.toLowerCase() + ')' : ' (character)');
       return '<li class="row"><span class="grow"><b>' + esc(name) + '</b><span class="meta">Deleted ' + esc(ago(t.at)) + '</span></span>' +
         '<button type="button" class="btn small" data-restore="' + t.item.id + '">Restore</button></li>';
     }).join('') + '</ul></main>';
     view.innerHTML = html;
     $all('[data-restore]', view).forEach(function (b) {
-      b.onclick = function () { var t = C.restoreFromTrash(s, b.getAttribute('data-restore')); changed(); toast('Restored'); go(t.kind === 'chapter' ? '#/s/' + s.id : '#/s/' + s.id + '/characters'); };
+      b.onclick = function () { var t = C.restoreFromTrash(s, b.getAttribute('data-restore')); changed(); toast('Restored'); go(t.kind === 'chapter' ? '#/s/' + s.id : '#/s/' + s.id + (t.kind === 'world' ? '/world' : '/characters')); };
     });
   }
 
@@ -611,7 +612,11 @@
     body.addEventListener('scroll', later);
     body.addEventListener('keyup', later);
     body.addEventListener('blur', remember);
-    title.addEventListener('input', function () { C.updateChapter(s, cid, { title: title.value }); changed(); });
+    title.addEventListener('input', function () {
+      C.updateChapter(s, cid, { title: title.value }); changed();
+      // the chapter picker shows the new title at once (it used to keep the old one until the screen was redrawn)
+      var o = $('#jump option[value="' + cid + '"]'); if (o) o.textContent = (nb.index + 1) + '. ' + (title.value.trim() || 'Chapter ' + (nb.index + 1));
+    });
     $('#jump').onchange = function () { go('#/s/' + s.id + '/c/' + this.value); };
     if (nb.prev) $('#prev').onclick = function () { go('#/s/' + s.id + '/c/' + nb.prev.id); };
     if (nb.next) $('#next').onclick = function () { go('#/s/' + s.id + '/c/' + nb.next.id); };
@@ -948,7 +953,7 @@
       '<h2 class="group">Relationships</h2><ul class="rows" id="links">' + linkRows(s, id) + '</ul>' +
       (s.characters.length > 1 ? '<button type="button" class="btn small" id="add-link">+ Add a relationship</button>' : '<p class="hint">Add more characters to note how they’re related.</p>') +
       '<h2 class="group">In these chapters</h2>' +
-      (named.length ? '<div class="warn" id="named">Named in ' + plural(named.length, 'chapter') + ' that aren’t ticked. <button type="button" class="btn small" id="tick-named">Tick ' + (named.length === 1 ? 'it' : 'them') + '</button></div>' : '') +
+      (named.length ? '<div class="warn" id="named">Named in ' + plural(named.length, 'chapter') + (named.length === 1 ? ' that isn’t ticked. ' : ' that aren’t ticked. ') + '<button type="button" class="btn small" id="tick-named">Tick ' + (named.length === 1 ? 'it' : 'them') + '</button></div>' : '') +
       (s.chapters.length ? '<ul class="rows">' + s.chapters.map(function (c, i) {
         return '<li class="row"><label class="check grow"><input type="checkbox" data-ap="' + c.id + '"' + (ch.chapters.indexOf(c.id) >= 0 ? ' checked' : '') + '> ' + (i + 1) + '. ' + esc(c.title.trim() || 'Chapter ' + (i + 1)) +
           (mentioned.indexOf(c.id) >= 0 ? ' <span class="meta inline">named here</span>' : '') + '</label></li>';
@@ -1040,6 +1045,106 @@
   }
 
   // ---------------------------------------------------------------- story details
+  // ---------------------------------------------------------------- the world: places, things, groups, lore
+  var WORLD_LABEL = { Place: 'Places', Thing: 'Things', Group: 'Groups', Lore: 'Lore & rules' };
+  var WORLD_ONE = { Place: 'place', Thing: 'thing', Group: 'group', Lore: 'piece of lore' };
+  var WORLD_HINT = { Place: 'What it looks, sounds and smells like; who lives there; what happened here',
+    Thing: 'What it is, who has it, why it matters', Group: 'Who’s in it, what they want, how they work',
+    Lore: 'How it works: magic, history, customs, rules' };
+  function newWorld(s, kind) {
+    var k = kind || 'Place';
+    openSheet('<h2>Add to the world</h2><p class="hint">Places, things, groups and lore, so the details stay the same in every chapter.</p>' +
+      '<div class="seg" role="radiogroup" aria-label="Kind">' + C.WORLD_KINDS.map(function (x) {
+        return '<button type="button" class="btn small' + (x === k ? ' primary' : '') + '" role="radio" aria-checked="' + (x === k) + '" data-kind="' + x + '">' + esc(WORLD_LABEL[x].replace(' & rules', '')) + '</button>';
+      }).join('') + '</div>' +
+      '<label class="field"><span>Name</span><input id="pt" type="text" autofocus maxlength="120" placeholder="e.g. The Old Mill"></label>' +
+      '<div class="row-buttons"><button type="button" class="btn primary" id="pt-ok">Add</button><button type="button" class="btn" data-close>Cancel</button></div>',
+    function (p) {
+      var inp = $('#pt', p);
+      $all('[data-kind]', p).forEach(function (b) {
+        b.onclick = function () {
+          k = b.getAttribute('data-kind');
+          $all('[data-kind]', p).forEach(function (x) { var on = x === b; x.classList.toggle('primary', on); x.setAttribute('aria-checked', String(on)); });
+          inp.placeholder = { Place: 'e.g. The Old Mill', Thing: 'e.g. Lola’s locket', Group: 'e.g. The Night Watch', Lore: 'e.g. How the curse works' }[k];
+          inp.focus();
+        };
+      });
+      function ok() {
+        if (!inp.value.trim()) { inp.focus(); return; }
+        closeSheet();
+        var w = C.addWorld(s, inp.value, k); changed(); go('#/s/' + s.id + '/w/' + w.id);
+      }
+      $('#pt-ok', p).onclick = ok;
+      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); ok(); } });
+    });
+  }
+  function renderWorld(s) {
+    var q = renderWorld.q || '';
+    var html = topbar({ back: '#/', title: s.title }) + storyTabs(s, 'world') + '<main class="page">' +
+      '<button type="button" class="btn primary big" id="new-world">+ Add a place, thing…</button>';
+    if ((s.world || []).length > 5) html += '<input type="search" id="world-q" class="search" placeholder="Find in the world" value="' + esc(q) + '" aria-label="Find in the world">';
+    var groups = C.groupedWorld(s);
+    if (!groups.length) html += '<div class="empty"><p>Keep the places, things, groups and rules of your story in one place, and which chapters they’re in.</p></div>';
+    groups.forEach(function (g) {
+      html += '<h2 class="group">' + esc(WORLD_LABEL[g.kind]) + ' <span class="meta">(' + g.list.length + ')</span></h2><ul class="rows">' + g.list.map(function (w) {
+        var line = (w.about || w.notes || '').split('\n')[0].slice(0, 90), n = w.chapters.length;
+        return '<li class="row world" data-name="' + esc((w.name + ' ' + (w.aka || '')).toLowerCase()) + '"><a class="grow charlink" href="#/s/' + s.id + '/w/' + w.id + '">' +
+          '<span><b>' + esc(w.name) + '</b><span class="meta">' + (line ? esc(line) + ' · ' : '') + (n ? 'in ' + plural(n, 'chapter') : 'not in a chapter yet') + '</span></span></a></li>';
+      }).join('') + '</ul>';
+    });
+    var tc = s.trash.filter(function (t) { return t.kind === 'world'; }).length;
+    if (tc) html += '<p class="center"><a href="#/s/' + s.id + '/trash">Deleted from the world (' + tc + ')</a></p>';
+    html += '</main>';
+    view.innerHTML = html;
+    $('#new-world').onclick = function () { newWorld(s); };
+    var qi = $('#world-q');
+    if (qi) {
+      var filter = function () {
+        renderWorld.q = qi.value;
+        var v = qi.value.trim().toLowerCase();
+        $all('li.world', view).forEach(function (li) { li.hidden = v && li.getAttribute('data-name').indexOf(v) < 0; });
+      };
+      qi.oninput = filter; filter();
+    }
+  }
+  function renderWorldEntry(s, id) {
+    var w = C.findWorld(s, id);
+    if (!w) { go('#/s/' + s.id + '/world'); return; }
+    var mentioned = C.worldMentions(s, id), named = mentioned.filter(function (cid) { return w.chapters.indexOf(cid) < 0; });
+    var html = topbar({ back: '#/s/' + s.id + '/world', title: w.name }) + '<main class="page form">' +
+      '<label class="field"><span>Name</span><input data-w="name" type="text" maxlength="120" value="' + esc(w.name) + '"></label>' +
+      '<label class="field"><span>Kind</span><select data-w="kind">' + C.WORLD_KINDS.map(function (k) { return '<option value="' + k + '"' + (k === w.kind ? ' selected' : '') + '>' + esc(WORLD_LABEL[k]) + '</option>'; }).join('') + '</select></label>' +
+      '<label class="field"><span>Also called</span><input data-w="aka" type="text" maxlength="200" value="' + esc(w.aka || '') + '" placeholder="Other names, separated by commas"></label>' +
+      '<label class="field"><span>About it</span><textarea data-w="about" rows="5" placeholder="' + esc(WORLD_HINT[w.kind]) + '">' + esc(w.about) + '</textarea></label>' +
+      '<label class="field"><span>Notes</span><textarea data-w="notes" rows="3" placeholder="Ideas, things to check, what not to forget">' + esc(w.notes) + '</textarea></label>' +
+      '<h2 class="group">In these chapters</h2>' +
+      (named.length ? '<div class="warn" id="named">Named in ' + plural(named.length, 'chapter') + (named.length === 1 ? ' that isn’t ticked. ' : ' that aren’t ticked. ') + '<button type="button" class="btn small" id="tick-named">Tick ' + (named.length === 1 ? 'it' : 'them') + '</button></div>' : '') +
+      (s.chapters.length ? '<ul class="rows">' + s.chapters.map(function (c, i) {
+        return '<li class="row"><label class="check grow"><input type="checkbox" data-win="' + c.id + '"' + (w.chapters.indexOf(c.id) >= 0 ? ' checked' : '') + '> ' + (i + 1) + '. ' + esc(c.title.trim() || 'Chapter ' + (i + 1)) +
+          (mentioned.indexOf(c.id) >= 0 ? ' <span class="meta inline">named here</span>' : '') + '</label></li>';
+      }).join('') + '</ul>' : '<p class="hint">No chapters yet.</p>') +
+      '<div class="row-buttons"><button type="button" class="btn small danger" id="w-del">Delete ' + esc(WORLD_ONE[w.kind]) + '</button></div>' +
+      '<p class="meta center">' + savedSpan() + '</p></main>';
+    view.innerHTML = html;
+    $all('[data-w]', view).forEach(function (el) {
+      el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', function () {
+        var f = el.getAttribute('data-w'), patch = {}; patch[f] = el.value;
+        if (f === 'name' && !el.value.trim()) return;
+        C.updateWorld(s, id, patch); changed();
+        if (f === 'name') { var h1 = $('header h1'); if (h1) h1.textContent = el.value; }
+        if (f === 'kind') { var a = $('[data-w="about"]', view); if (a) a.placeholder = WORLD_HINT[w.kind]; $('#w-del').textContent = 'Delete ' + WORLD_ONE[w.kind]; }
+      });
+    });
+    $all('[data-win]', view).forEach(function (cb) { cb.onchange = function () { C.setWorldIn(s, id, cb.getAttribute('data-win'), cb.checked); changed(); }; });
+    if ($('#tick-named')) $('#tick-named').onclick = function () {
+      named.forEach(function (cid) { C.setWorldIn(s, id, cid, true); }); changed(); renderWorldEntry(s, id); toast('Ticked ' + plural(named.length, 'chapter'));
+    };
+    $('#w-del').onclick = function () {
+      C.deleteWorld(s, id); changed(); go('#/s/' + s.id + '/world');
+      toast(w.name + ' deleted', 'Undo', function () { C.restoreFromTrash(s, id); changed(); route(); });
+    };
+  }
+
   function renderDetails(s) {
     var html = topbar({ back: '#/', title: s.title }) + storyTabs(s, 'details') + '<main class="page form">' +
       '<label class="field"><span>Title</span><input data-f="title" type="text" maxlength="200" value="' + esc(s.title) + '"></label>' +
@@ -1274,6 +1379,8 @@
       if (rest === 'details') return renderDetails(s);
       if (rest === 'trash') return renderStoryTrash(s);
       if (rest === 'grid') return renderGrid(s);
+      if (rest === 'world') return renderWorld(s);
+      if ((mm = rest.match(/^w\/(.+)$/))) return renderWorldEntry(s, mm[1]);
       if ((mm = rest.match(/^c\/(.+)$/))) return renderEditor(s, mm[1]);
       if ((mm = rest.match(/^p\/(.+)$/))) return renderCharacter(s, mm[1]);
       return renderChapters(s);

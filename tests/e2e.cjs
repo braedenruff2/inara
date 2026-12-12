@@ -61,6 +61,8 @@ async function noSideScroll(page) {
       await page.waitForSelector('#ch-title[placeholder="Chapter 3"]');
       await page.fill('#ch-body', 'Third.');
       await page.fill('#ch-title', 'Shore');
+      // bug: the picker kept "3. Chapter 3" after the title was typed / fixed: updated as she types
+      assert.strictEqual(await page.$eval('#jump option:checked', o => o.textContent), '3. Shore');
       // jump with the chapter picker, then prev/next
       await page.selectOption('#jump', { index: 0 });
       await page.waitForFunction(() => document.querySelector('#ch-title').value === 'Storm');
@@ -762,6 +764,53 @@ async function noSideScroll(page) {
       await page.reload(); await page.waitForSelector('html[data-ready]');
       await page.waitForSelector('#chapter-list');
       assert.deepStrictEqual(await heads(), ['Book One']);
+      assert.deepStrictEqual(errors, []);
+      n++;
+      await ctx.close();
+    }
+
+    // ---- the World tab: add a place, tick chapters it's named in, change its kind, delete + undo
+    {
+      const { page, ctx, errors } = await newPage(browser);
+      await page.click('#new-story'); await page.fill('#pt', 'Harbour'); await page.click('#pt-ok');
+      await page.waitForSelector('#ch-body');
+      await page.fill('#ch-body', 'Rain over the Lighthouse at night.');
+      await page.click('#next-new'); await page.waitForFunction(() => document.querySelector('#ch-body').value === '');
+      await page.fill('#ch-body', 'No one went there.');
+      await page.click('a[aria-label="Back to chapters"]');
+      await page.click('a.tab:has-text("World")');
+      await page.getByText('Keep the places, things, groups').waitFor();
+      await noSideScroll(page);
+      await page.click('#new-world');
+      await page.click('[data-kind="Thing"]');
+      assert.strictEqual(await page.getAttribute('[data-kind="Thing"]', 'aria-checked'), 'true');
+      await page.click('[data-kind="Place"]');
+      await page.click('#pt-ok'); // empty name: nothing happens
+      assert.ok(await page.isVisible('#pt'));
+      await page.fill('#pt', 'Lighthouse'); await page.click('#pt-ok');
+      await page.waitForSelector('[data-w="about"]');
+      await page.fill('[data-w="about"]', 'White tower on the rocks');
+      assert.strictEqual(await page.locator('[data-win]').count(), 2);
+      assert.ok((await page.textContent('#named')).includes('Named in 1 chapter'));
+      await page.click('#tick-named');
+      assert.ok(await page.isChecked('[data-win] >> nth=0'));
+      assert.ok(!(await page.isChecked('[data-win] >> nth=1')));
+      await page.selectOption('[data-w="kind"]', 'Thing');
+      assert.strictEqual(await page.textContent('#w-del'), 'Delete thing');
+      await page.click('a[aria-label="Back"]');
+      await page.waitForSelector('li.world');
+      assert.ok((await page.textContent('h2.group')).includes('Things'));
+      assert.ok((await page.textContent('li.world')).includes('White tower on the rocks · in 1 chapter'));
+      await page.click('li.world a');
+      await page.click('#w-del');
+      await page.waitForSelector('#new-world');
+      assert.strictEqual(await page.locator('li.world').count(), 0);
+      await page.click('#toast button');
+      await page.waitForSelector('li.world');
+      // the back gesture from an entry goes to the World list
+      await page.click('li.world a'); await page.waitForSelector('[data-w="name"]');
+      assert.ok(await page.evaluate(() => window.InaraBack()));
+      await page.waitForSelector('#new-world');
       assert.deepStrictEqual(errors, []);
       n++;
       await ctx.close();

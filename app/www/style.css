@@ -75,7 +75,7 @@ h2.group .meta { display: inline; text-transform: none; }
 
 /* tabs */
 .tabs { position: sticky; top: calc(56px + env(safe-area-inset-top)); z-index: 4; display: flex; background: var(--bg); border-bottom: 1px solid var(--line); }
-.tab { flex: 1; padding: 12px 4px; text-align: center; color: var(--soft); text-decoration: none; font-weight: 600; border-bottom: 3px solid transparent; }
+.tab { flex: 1; min-width: 0; white-space: nowrap; font-size: 15px; padding: 12px 2px; text-align: center; color: var(--soft); text-decoration: none; font-weight: 600; border-bottom: 3px solid transparent; }
 .tab.on { color: var(--accent); border-bottom-color: var(--accent); }
 
 /* rows (chapters, characters, lists) */
@@ -96,6 +96,7 @@ h2.group .meta { display: inline; text-transform: none; }
 .drag-on .part-head { background: var(--accent-soft); }
 .row.dragging { position: relative; z-index: 3; background: var(--card); box-shadow: 0 8px 24px rgba(0,0,0,.18); border-radius: 12px; }
 .drag-on .row:not(.dragging) { transition: transform .12s; }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); flex: none; }
 .avatar { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 19px; color: #fff; font-weight: 700; }

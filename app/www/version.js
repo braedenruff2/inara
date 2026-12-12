@@ -1,2 +1,2 @@
 /* Set by tools/release.cjs (with the same value in sw.js). */
-window.INARA_VERSION = '0.2.20261211.2354';
+window.INARA_VERSION = '0.2.20261212.0000';

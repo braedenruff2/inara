@@ -36,6 +36,10 @@ _to_delete/android-version-2026-12-02 on the PC.)
   (Ongoing / On hold / Complete) and a cover colour, both shown on the library.
 - **Characters, more**: a photo (tap the avatar; cropped and shrunk, kept in backups); "Also called" names; names found in a chapter's text are offered for ticking (☺ sheet and the
   character's page); relationships ("What is Mara to Ben?"), shown on both characters; a "Who's in which chapter" table.
+- **World** tab: places, things, groups and lore ("Add a place, thing…": kind + name), each with also-called names,
+  "About it", notes and the chapters it's in (chapters whose text names it are offered for ticking: whole name or an
+  also-called name, with capitals). Delete with Undo / Deleted items. Stored as story.world [{id, kind, name, aka,
+  about, notes, chapters}]; chapter split/duplicate/join/delete keep its ticks like characters' (core.js holders()).
 - **Bring in a story** (library, below the stories): a .txt file becomes a new story, split into chapters at lines like
   "Chapter 3", "CHAPTER THREE: Title", "Kabanata 5", "Prologue" (Windows text files keep their quotes and accents), and at "Part Two: Name" lines into parts. Export (Details) writes "Chapter 3: Title"
   headings so an exported story comes back as the same chapters.

@@ -15,6 +15,9 @@
   var MAX_NOTES = 300;
   var TRASH_DAYS = 30;
   var CHAR_FIELDS = ['name', 'aka', 'role', 'age', 'look', 'personality', 'backstory', 'goals', 'notes'];
+  // the story's world: places, things (objects, ships, swords…), groups (families, schools, gangs) and lore (rules, history)
+  var WORLD_KINDS = ['Place', 'Thing', 'Group', 'Lore'];
+  var WORLD_FIELDS = ['name', 'aka', 'about', 'notes'];
 
   var seq = 0;
   function newId(prefix, now) {
@@ -59,7 +62,7 @@
     var s = {
       id: newId('s', now), title: String(title || '').trim().slice(0, 200) || 'Untitled story',
       blurb: '', genre: '', plot: '', chapterGoal: 0, status: '', cover: '', created: iso(now), updated: iso(now),
-      chapters: [], characters: [], trash: [], parts: []
+      chapters: [], characters: [], trash: [], parts: [], world: []
     };
     state.stories.unshift(s);
     addChapter(s, '', null, now);
@@ -229,7 +232,7 @@
     var i = chapterIndex(s, cid);
     if (i < 0) return false;
     var c = s.chapters.splice(i, 1)[0], cast = [];
-    s.characters.forEach(function (ch) {
+    holders(s).forEach(function (ch) {
       if (ch.chapters.indexOf(cid) >= 0) cast.push(ch.id);
       ch.chapters = ch.chapters.filter(function (x) { return x !== cid; });
     });
@@ -257,7 +260,7 @@
     var c = findChapter(s, cid); if (!c) return null;
     var n = addChapter(s, c.title.trim() ? (c.title.trim() + ' (copy)').slice(0, 200) : '', cid, now);
     n.body = c.body; n.notes = c.notes || '';
-    s.characters.forEach(function (ch) { if (ch.chapters.indexOf(cid) >= 0) ch.chapters.push(n.id); });
+    holders(s).forEach(function (ch) { if (ch.chapters.indexOf(cid) >= 0) ch.chapters.push(n.id); });
     return n;
   }
   /* Splits a chapter at a place in its text: what follows becomes a new chapter right after it (same characters).
@@ -272,7 +275,7 @@
     var n = addChapter(s, '', cid, now);
     c.body = first; c.updated = iso(now);
     n.body = rest;
-    s.characters.forEach(function (ch) { if (ch.chapters.indexOf(cid) >= 0) ch.chapters.push(n.id); });
+    holders(s).forEach(function (ch) { if (ch.chapters.indexOf(cid) >= 0) ch.chapters.push(n.id); });
     return n;
   }
   /* Undoes splitChapter: only while neither part was changed since (returns false otherwise). */
@@ -282,7 +285,7 @@
     var first = whole.slice(0, whole.length - n.body.length).replace(/\s+$/, '');
     if (c.body !== first || whole.slice(whole.length - n.body.length) !== n.body || n.title || n.notes) return false;
     s.chapters.splice(chapterIndex(s, newId), 1);
-    s.characters.forEach(function (ch) { ch.chapters = ch.chapters.filter(function (x) { return x !== newId; }); });
+    holders(s).forEach(function (ch) { ch.chapters = ch.chapters.filter(function (x) { return x !== newId; }); });
     c.body = whole; c.updated = iso(now); touch(s, now);
     return true;
   }
@@ -296,7 +299,7 @@
     c.body = [c.body.replace(/\s+$/, ''), nb.replace(/^\s+/, '')].filter(Boolean).join('\n\n');
     if (next.notes) c.notes = [c.notes || '', next.notes].filter(Boolean).join('\n\n');
     undo.added = [];
-    s.characters.forEach(function (ch) { if (ch.chapters.indexOf(next.id) >= 0 && ch.chapters.indexOf(cid) < 0) { ch.chapters.push(cid); undo.added.push(ch.id); } });
+    holders(s).forEach(function (ch) { if (ch.chapters.indexOf(next.id) >= 0 && ch.chapters.indexOf(cid) < 0) { ch.chapters.push(cid); undo.added.push(ch.id); } });
     c.updated = iso(now);
     undo.after = c.body;
     deleteChapter(s, next.id, now);
@@ -306,7 +309,7 @@
     var c = findChapter(s, undo.cid); if (!c) return false;
     if (undo.after != null && c.body !== undo.after) return false; // written in since: keep it
     c.body = undo.body; c.notes = undo.notes; c.updated = iso(now);
-    (undo.added || []).forEach(function (pid) { var ch = findCharacter(s, pid); if (ch) ch.chapters = ch.chapters.filter(function (x) { return x !== undo.cid; }); });
+    (undo.added || []).forEach(function (pid) { var ch = findHolder(s, pid); if (ch) ch.chapters = ch.chapters.filter(function (x) { return x !== undo.cid; }); });
     restoreFromTrash(s, undo.nextId);
     touch(s, now);
     return true;
@@ -316,6 +319,62 @@
   function neighbours(s, cid) {
     var i = chapterIndex(s, cid);
     return { prev: i > 0 ? s.chapters[i - 1] : null, next: i >= 0 && i < s.chapters.length - 1 ? s.chapters[i + 1] : null, index: i, count: s.chapters.length };
+  }
+
+  // ---------------------------------------------------------------- the world (places, things, groups, lore)
+  /* Everything that can be "in" chapters: characters and world entries (ids never clash). */
+  function holders(s) { return s.characters.concat(s.world || []); }
+  function findHolder(s, id) { return findCharacter(s, id) || findWorld(s, id); }
+  function findWorld(s, id) { var w = s.world || []; for (var i = 0; i < w.length; i++) if (w[i].id === id) return w[i]; return null; }
+  function addWorld(s, name, kind, now) {
+    now = now || new Date();
+    if (!Array.isArray(s.world)) s.world = [];
+    var w = { id: newId('w', now), kind: WORLD_KINDS.indexOf(kind) >= 0 ? kind : 'Place', name: String(name || '').trim().slice(0, 120) || 'Unnamed',
+      aka: '', about: '', notes: '', chapters: [], created: iso(now), updated: iso(now) };
+    s.world.push(w);
+    touch(s, now);
+    return w;
+  }
+  function updateWorld(s, id, patch, now) {
+    var w = findWorld(s, id); if (!w) return null;
+    var changed = false;
+    WORLD_FIELDS.forEach(function (f) {
+      if (typeof patch[f] !== 'string' || patch[f] === w[f]) return;
+      if (f === 'name' && !patch[f].trim()) return;
+      w[f] = patch[f].slice(0, f === 'name' ? 120 : f === 'aka' ? 200 : 100000); changed = true;
+    });
+    if (WORLD_KINDS.indexOf(patch.kind) >= 0 && patch.kind !== w.kind) { w.kind = patch.kind; changed = true; }
+    if (changed) { w.updated = iso(now); touch(s, now); }
+    return w;
+  }
+  function setWorldIn(s, id, chapterId, on) {
+    var w = findWorld(s, id);
+    if (!w || chapterIndex(s, chapterId) < 0) return false;
+    var has = w.chapters.indexOf(chapterId) >= 0;
+    if (on && !has) w.chapters.push(chapterId);
+    else if (!on && has) w.chapters = w.chapters.filter(function (x) { return x !== chapterId; });
+    else return false;
+    touch(s);
+    return true;
+  }
+  function worldIn(s, chapterId) { return (s.world || []).filter(function (w) { return w.chapters.indexOf(chapterId) >= 0; }); }
+  /* World entries by kind (in kind order, her order inside), each sorted list keeping the order she added them. */
+  function groupedWorld(s) {
+    return WORLD_KINDS.map(function (k) { return { kind: k, list: (s.world || []).filter(function (w) { return w.kind === k; }) }; })
+      .filter(function (g) { return g.list.length; });
+  }
+  function deleteWorld(s, id, now) {
+    var w = findWorld(s, id); if (!w) return false;
+    var i = s.world.indexOf(w);
+    s.world.splice(i, 1);
+    s.trash.unshift({ kind: 'world', at: iso(now), index: i, item: w });
+    touch(s, now);
+    return true;
+  }
+  /* Chapters whose text names a world entry (its name or an "also called" name), ticked or not. */
+  function worldMentions(s, id) {
+    var w = findWorld(s, id); if (!w) return [];
+    return s.chapters.filter(function (c) { return namedIn(c.body, w, true); }).map(function (c) { return c.id; });
   }
 
   // ---------------------------------------------------------------- characters
@@ -366,17 +425,18 @@
     return out;
   }
   /* The names to look for in the text: the full name, the first name (3+ letters) and each "also called" name. */
-  function nameVariants(ch) {
+  function nameVariants(ch, whole) {
     var names = [], full = ch.name.trim();
     function add(n) { n = n.trim(); if (n.length >= 2 && names.indexOf(n) < 0) names.push(n); }
     if (full && full !== 'Unnamed') add(full);
     var first = full.split(/\s+/)[0];
-    if (first && first.length >= 3 && first !== full) add(first);
+    // (not for places and things: "The Old Mill" isn't named by every "The")
+    if (!whole && first && first.length >= 3 && first !== full) add(first);
     String(ch.aka || '').split(/[,;\n]/).forEach(add);
     return names;
   }
-  function namedIn(text, ch) {
-    var names = nameVariants(ch);
+  function namedIn(text, ch, whole) {
+    var names = nameVariants(ch, whole);
     if (!names.length || !text) return false;
     var re = new RegExp('(^|[^' + WORDCH + '])(' + names.map(escRe).join('|') + ')(?=$|[^' + WORDCH + '])', 'u');
     return re.test(text); // names are matched with their capitals ("Rose", not the flower)
@@ -447,7 +507,8 @@
       var t = s.trash[i];
       if (t.item.id !== itemId) continue;
       s.trash.splice(i, 1);
-      var list = t.kind === 'chapter' ? s.chapters : s.characters;
+      if (t.kind === 'world' && !Array.isArray(s.world)) s.world = [];
+      var list = t.kind === 'chapter' ? s.chapters : t.kind === 'world' ? s.world : s.characters;
       var at = clampIndex(t.index, list.length);
       list.splice(at, 0, t.item);
       if (t.kind === 'chapter') {
@@ -459,11 +520,11 @@
         else if (!(own && findPart(s, own) && ((prev && prev.part === own) || (next && next.part === own)))) t.item.part = prev ? prev.part || '' : '';
         tidyParts(s);
       }
-      if (t.kind === 'character') {
+      if (t.kind === 'character' || t.kind === 'world') {
         t.item.chapters = t.item.chapters.filter(function (cid) { return chapterIndex(s, cid) >= 0; });
       } else {
         // the characters who were in it are in it again
-        (t.cast || []).forEach(function (pid) { var ch = findCharacter(s, pid); if (ch && ch.chapters.indexOf(t.item.id) < 0) ch.chapters.push(t.item.id); });
+        (t.cast || []).forEach(function (pid) { var ch = findHolder(s, pid); if (ch && ch.chapters.indexOf(t.item.id) < 0) ch.chapters.push(t.item.id); });
       }
       touch(s);
       return t;
@@ -665,12 +726,22 @@
     o.updated = isDate(ch.updated) ? ch.updated : iso();
     return o;
   }
+  function cleanWorld(w) {
+    if (!w || typeof w !== 'object' || typeof w.id !== 'string' || !w.id) return null;
+    var o = { id: w.id.slice(0, 60), kind: WORLD_KINDS.indexOf(w.kind) >= 0 ? w.kind : 'Place' };
+    WORLD_FIELDS.forEach(function (f) { o[f] = str(w[f], f === 'name' ? 120 : f === 'aka' ? 200 : 0); });
+    if (!o.name.trim()) o.name = 'Unnamed';
+    o.chapters = Array.isArray(w.chapters) ? w.chapters.filter(function (x) { return typeof x === 'string'; }) : [];
+    o.created = isDate(w.created) ? w.created : iso();
+    o.updated = isDate(w.updated) ? w.updated : iso();
+    return o;
+  }
   function cleanStory(s) {
     if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id) return null;
     var o = { id: s.id.slice(0, 60), title: str(s.title, 200) || 'Untitled story', blurb: str(s.blurb), genre: str(s.genre, 120),
       plot: str(s.plot), chapterGoal: goalNumber(s.chapterGoal), status: STORY_STATUSES.indexOf(s.status) >= 0 ? s.status : '',
       cover: COVERS.indexOf(s.cover) >= 0 ? s.cover : '', created: isDate(s.created) ? s.created : iso(), updated: isDate(s.updated) ? s.updated : iso(),
-      chapters: [], characters: [], trash: [], parts: [] };
+      chapters: [], characters: [], trash: [], parts: [], world: [] };
     var seen = {}, pseen = {};
     (Array.isArray(s.parts) ? s.parts : []).forEach(function (p) {
       if (p && typeof p.id === 'string' && p.id && !pseen[p.id]) { pseen[p.id] = 1; o.parts.push({ id: p.id.slice(0, 60), title: str(p.title, 200) }); }
@@ -681,9 +752,14 @@
       c.chapters = c.chapters.filter(function (cid) { return chapterIndex(o, cid) >= 0; });
       o.characters.push(c);
     });
+    (Array.isArray(s.world) ? s.world : []).forEach(function (w) {
+      w = cleanWorld(w); if (!w || seen[w.id]) return; seen[w.id] = 1;
+      w.chapters = w.chapters.filter(function (cid) { return chapterIndex(o, cid) >= 0; });
+      o.world.push(w);
+    });
     (Array.isArray(s.trash) ? s.trash : []).forEach(function (t) {
-      if (!t || (t.kind !== 'chapter' && t.kind !== 'character') || !isDate(t.at)) return;
-      var it = t.kind === 'chapter' ? cleanChapter(t.item) : cleanCharacter(t.item);
+      if (!t || (t.kind !== 'chapter' && t.kind !== 'character' && t.kind !== 'world') || !isDate(t.at)) return;
+      var it = t.kind === 'chapter' ? cleanChapter(t.item) : t.kind === 'world' ? cleanWorld(t.item) : cleanCharacter(t.item);
       if (!it || seen[it.id]) return;
       seen[it.id] = 1;
       var e = { kind: t.kind, at: t.at, index: Math.max(0, Number(t.index) || 0), item: it };
@@ -747,6 +823,8 @@
     VERSION: VERSION, ROLES: ROLES, STORY_STATUSES: STORY_STATUSES, COVERS: COVERS,
     splitText: splitText, importStory: importStory,
     setPhoto: setPhoto, setLink: setLink, linksOf: linksOf, nameVariants: nameVariants, mentions: mentions, namedNotTicked: namedNotTicked,
+    WORLD_KINDS: WORLD_KINDS, addWorld: addWorld, updateWorld: updateWorld, findWorld: findWorld, setWorldIn: setWorldIn, worldIn: worldIn,
+    groupedWorld: groupedWorld, deleteWorld: deleteWorld, worldMentions: worldMentions,
     startPart: startPart, restorePart: restorePart, renamePart: renamePart, removePart: removePart, partLabel: partLabel, findPart: findPart, chapterGroups: chapterGroups,
     duplicateChapter: duplicateChapter, splitChapter: splitChapter, unsplit: unsplit, mergeWithNext: mergeWithNext, unmerge: unmerge, NOTE_TAGS: NOTE_TAGS, STATUSES: STATUSES, TRASH_DAYS: TRASH_DAYS,
     countWords: countWords, wordsToday: wordsToday, goalNumber: goalNumber, findInText: findInText, findInStory: findInStory,

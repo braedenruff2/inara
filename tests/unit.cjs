@@ -517,4 +517,44 @@ t('parts: review fixes (restore without a part, removed headings stay removed, u
   }
 });
 
+t('world: places, things, groups, lore; chapters they are in; delete/restore; loading', () => {
+  const st = C.defaults(), s = C.addStory(st, 'S');
+  assert.deepStrictEqual(s.world, []);
+  const c1 = s.chapters[0], c2 = C.addChapter(s, 'Two');
+  C.updateChapter(s, c1.id, { body: 'They met at The Old Mill. The rain fell.' });
+  C.updateChapter(s, c2.id, { body: 'Back at the mill, the Watch waited.' });
+  const mill = C.addWorld(s, '  The Old Mill ', 'Place'), watch = C.addWorld(s, 'The Night Watch', 'Group'), x = C.addWorld(s, '', 'Bogus');
+  assert.strictEqual(mill.name, 'The Old Mill'); assert.strictEqual(x.name, 'Unnamed'); assert.strictEqual(x.kind, 'Place');
+  assert.deepStrictEqual(C.groupedWorld(s).map(g => [g.kind, g.list.length]), [['Place', 2], ['Group', 1]]);
+  // named in the text: the whole name (not "The" alone), or an "also called" name
+  assert.deepStrictEqual(C.worldMentions(s, mill.id), [c1.id]);
+  assert.deepStrictEqual(C.worldMentions(s, watch.id), []);
+  C.updateWorld(s, watch.id, { aka: 'the Watch, Watchmen', about: 'Guards.', kind: 'Lore' });
+  assert.deepStrictEqual(C.worldMentions(s, watch.id), [c2.id]);
+  assert.strictEqual(watch.kind, 'Lore');
+  assert.strictEqual(C.updateWorld(s, watch.id, { name: '  ' }).name, 'The Night Watch'); // a blank name isn't saved
+  assert.ok(C.setWorldIn(s, mill.id, c1.id, true)); assert.ok(!C.setWorldIn(s, mill.id, c1.id, true)); assert.ok(!C.setWorldIn(s, mill.id, 'nope', true));
+  assert.deepStrictEqual(C.worldIn(s, c1.id), [mill]);
+  // chapters: split/duplicate keep it ticked; delete + restore brings the tick back
+  const d = C.duplicateChapter(s, c1.id); assert.ok(mill.chapters.includes(d.id));
+  C.deleteChapter(s, c1.id); assert.ok(!mill.chapters.includes(c1.id));
+  C.restoreFromTrash(s, c1.id); assert.ok(mill.chapters.includes(c1.id));
+  // join: the joined chapter gets it; undo takes it away again
+  C.setWorldIn(s, watch.id, c2.id, true);
+  const i1 = C.chapterIndex(s, c1.id); s.chapters.splice(i1 + 1, 0, s.chapters.splice(C.chapterIndex(s, c2.id), 1)[0]); // c2 right after c1
+  const u = C.mergeWithNext(s, c1.id); assert.ok(watch.chapters.includes(c1.id));
+  assert.ok(C.unmerge(s, u)); assert.ok(!watch.chapters.includes(c1.id)); assert.ok(watch.chapters.includes(c2.id));
+  // delete + restore an entry
+  assert.ok(C.deleteWorld(s, mill.id)); assert.strictEqual(C.findWorld(s, mill.id), null);
+  assert.strictEqual(C.restoreFromTrash(s, mill.id).kind, 'world'); assert.strictEqual(s.world[0], mill);
+  // saved and loaded (incl. trash); junk dropped; old files without a world load
+  C.deleteWorld(s, x.id);
+  const v = C.validate(JSON.parse(JSON.stringify(st))).stories[0];
+  assert.deepStrictEqual(v.world, s.world); assert.strictEqual(v.trash.filter(t => t.kind === 'world').length, 1);
+  const raw = JSON.parse(JSON.stringify(st)); raw.stories[0].world.push(null, { id: 3 }, { id: 'w9', kind: 'Spaceship', name: '', chapters: ['gone', c2.id, 7] });
+  const v2 = C.validate(raw).stories[0].world.find(w => w.id === 'w9');
+  assert.deepStrictEqual([v2.kind, v2.name, v2.chapters], ['Place', 'Unnamed', [c2.id]]);
+  assert.deepStrictEqual(C.validate({ stories: [{ id: 'o', title: 'Old', chapters: [] }] }).stories[0].world, []);
+});
+
 console.log('unit: ' + n + ' tests passed');
