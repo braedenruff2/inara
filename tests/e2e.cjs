@@ -807,6 +807,31 @@ async function noSideScroll(page) {
       assert.strictEqual(await page.locator('li.world').count(), 0);
       await page.click('#toast button');
       await page.waitForSelector('li.world');
+      // while writing: the ☺ sheet lists the world too, offers what the chapter names, and shows its details
+      await page.click('a.tab:has-text("World")'); await page.waitForSelector('#new-world');
+      await page.click('#new-world'); await page.fill('#pt', 'Harbour Inn'); await page.click('#pt-ok');
+      await page.waitForSelector('[data-w="about"]'); await page.fill('[data-w="about"]', 'Smells of smoke');
+      await page.click('a[aria-label="Back"]'); await page.waitForSelector('li.world');
+      await page.click('a.tab:has-text("Chapters")'); await page.click('.chapter-link >> nth=1'); await page.waitForSelector('#ch-body');
+      await page.fill('#ch-body', 'No one went there. Then the Harbour Inn burned.');
+      await page.click('#cast');
+      await page.getByText('Who and what is in this chapter?').waitFor();
+      assert.ok((await page.textContent('#sheet .warn')).includes('Harbour Inn'));
+      await page.click('#tick-named');
+      assert.deepStrictEqual(await page.$$eval('[data-wc]', els => els.map(e => e.checked)), [false, true]); // Lighthouse (not named here), Harbour Inn
+      await page.click('[data-wpeek] >> nth=1');
+      await page.getByText('Smells of smoke').waitFor();
+      await page.click('#pk-back');
+      await page.click('[data-wc] >> nth=0'); // tick the lighthouse by hand
+      await page.click('#sheet [data-close]');
+      await page.click('a[aria-label="Back to chapters"]'); await page.click('a.tab:has-text("World")');
+      await page.waitForSelector('li.world');
+      assert.deepStrictEqual(await page.$$eval('li.world .meta', els => els.map(e => /in (\d+) chapter/.exec(e.textContent)[1])), ['1', '2']); // Places (Harbour Inn), then Things (Lighthouse)
+      // bug: Back from the "Who's in which chapter" table went to the library / fixed: to Characters
+      await page.goto(page.url().replace(/\/world$/, '/grid')); await page.waitForSelector('main');
+      assert.ok(await page.evaluate(() => window.InaraBack()));
+      await page.waitForSelector('#new-char');
+      await page.click('a.tab:has-text("World")'); await page.waitForSelector('li.world');
       // the back gesture from an entry goes to the World list
       await page.click('li.world a'); await page.waitForSelector('[data-w="name"]');
       assert.ok(await page.evaluate(() => window.InaraBack()));

@@ -557,4 +557,40 @@ t('world: places, things, groups, lore; chapters they are in; delete/restore; lo
   assert.deepStrictEqual(C.validate({ stories: [{ id: 'o', title: 'Old', chapters: [] }] }).stories[0].world, []);
 });
 
+t('review fixes: ticks survive both being deleted, split undo keeps new ticks, unsafe ids from a file', () => {
+  // bug: a chapter and a world entry/character both deleted lost the tick, whatever order they came back in / fixed
+  for (const order of [['ch', 'w', 'ch', 'w'], ['ch', 'w', 'w', 'ch'], ['w', 'ch', 'w', 'ch'], ['w', 'ch', 'ch', 'w']]) {
+    const s = C.addStory(C.defaults(), 'S'), c1 = s.chapters[0]; C.addChapter(s, 'Two');
+    const w = C.addWorld(s, 'Mill', 'Place'), p = C.addCharacter(s, 'Ana');
+    C.setWorldIn(s, w.id, c1.id, true); C.setAppears(s, p.id, c1.id, true);
+    const del = { ch: () => C.deleteChapter(s, c1.id), w: () => { C.deleteWorld(s, w.id); C.deleteCharacter(s, p.id); } };
+    const res = { ch: () => C.restoreFromTrash(s, c1.id), w: () => { C.restoreFromTrash(s, w.id); C.restoreFromTrash(s, p.id); } };
+    del[order[0]](); del[order[1]](); res[order[2]](); res[order[3]]();
+    assert.deepStrictEqual(C.findWorld(s, w.id).chapters, [c1.id], order.join(' '));
+    assert.deepStrictEqual(C.findCharacter(s, p.id).chapters, [c1.id], order.join(' '));
+  }
+  // bug: Undo of a split dropped ticks added to the split-off part / fixed: they move to the whole chapter
+  {
+    const s = C.addStory(C.defaults(), 'S'), c = s.chapters[0];
+    C.updateChapter(s, c.id, { body: 'First half. Second half.' });
+    const whole = c.body, n = C.splitChapter(s, c.id, 12);
+    const w = C.addWorld(s, 'Inn', 'Place'); C.setWorldIn(s, w.id, n.id, true);
+    assert.ok(C.unsplit(s, c.id, n.id, whole));
+    assert.deepStrictEqual(w.chapters, [c.id]);
+  }
+  // bug: ids from a restored file went into the page unescaped / fixed: kept to [A-Za-z0-9_-], links still match
+  {
+    const bad = 'x"><img src=x onerror=alert(1)>';
+    const v = C.validate({ stories: [{ id: bad, title: 'S', parts: [{ id: bad, title: 'P' }],
+      chapters: [{ id: bad, part: bad, body: 'b' }], characters: [{ id: 'p"1', name: 'A', chapters: [bad], links: [] }],
+      world: [{ id: 'w<1>', name: 'W', chapters: [bad] }] }], notes: [{ id: 'n"', text: 'hi', at: '2026-12-01T00:00:00Z' }] });
+    const s = v.stories[0];
+    const ids = [s.id, s.chapters[0].id, s.chapters[0].part, s.parts[0].id, s.characters[0].id, s.world[0].id, v.notes[0].id];
+    ids.forEach(id => assert.ok(/^[A-Za-z0-9_-]+$/.test(id), id));
+    assert.deepStrictEqual(s.characters[0].chapters, [s.chapters[0].id]);
+    assert.deepStrictEqual(s.world[0].chapters, [s.chapters[0].id]);
+    assert.strictEqual(s.chapters[0].part, s.parts[0].id);
+  }
+});
+
 console.log('unit: ' + n + ' tests passed');

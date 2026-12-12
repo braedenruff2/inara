@@ -28,6 +28,10 @@
   function iso(now) { return (now || new Date()).toISOString(); }
   function str(v, max) { return typeof v === 'string' ? (max ? v.slice(0, max) : v) : ''; }
   function isDate(v) { return typeof v === 'string' && !isNaN(Date.parse(v)); }
+  /* Ids go into the page's HTML and selectors: anything loaded from a file is kept to letters, digits, _ and - (the
+     app's own ids already are), the same way everywhere it is used, so links between things still match. */
+  function safeId(v) { return typeof v === 'string' ? v.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 60) : ''; }
+  function safeIds(a) { return Array.isArray(a) ? a.filter(function (x) { return typeof x === 'string' && x; }).map(safeId) : []; }
   function clampIndex(i, n) { i = Math.round(Number(i)); if (isNaN(i)) i = n; return Math.max(0, Math.min(n, i)); }
 
   function defaults() {
@@ -285,7 +289,11 @@
     var first = whole.slice(0, whole.length - n.body.length).replace(/\s+$/, '');
     if (c.body !== first || whole.slice(whole.length - n.body.length) !== n.body || n.title || n.notes) return false;
     s.chapters.splice(chapterIndex(s, newId), 1);
-    holders(s).forEach(function (ch) { ch.chapters = ch.chapters.filter(function (x) { return x !== newId; }); });
+    // whoever was ticked only for the split-off part (ticked after the split) stays ticked for the whole chapter
+    holders(s).forEach(function (ch) {
+      if (ch.chapters.indexOf(newId) >= 0 && ch.chapters.indexOf(cid) < 0) ch.chapters.push(cid);
+      ch.chapters = ch.chapters.filter(function (x) { return x !== newId; });
+    });
     c.body = whole; c.updated = iso(now); touch(s, now);
     return true;
   }
@@ -356,6 +364,11 @@
     else return false;
     touch(s);
     return true;
+  }
+  /* World entries named in a chapter's text but not ticked for it. */
+  function worldNamedNotTicked(s, cid) {
+    var c = findChapter(s, cid); if (!c) return [];
+    return (s.world || []).filter(function (w) { return w.chapters.indexOf(cid) < 0 && namedIn(c.body, w, true); });
   }
   function worldIn(s, chapterId) { return (s.world || []).filter(function (w) { return w.chapters.indexOf(chapterId) >= 0; }); }
   /* World entries by kind (in kind order, her order inside), each sorted list keeping the order she added them. */
@@ -502,6 +515,7 @@
     touch(s, now);
     return true;
   }
+  function trashed(s, id) { for (var i = 0; i < s.trash.length; i++) if (s.trash[i].item.id === id) return s.trash[i]; return null; }
   function restoreFromTrash(s, itemId) {
     for (var i = 0; i < s.trash.length; i++) {
       var t = s.trash[i];
@@ -521,10 +535,19 @@
         tidyParts(s);
       }
       if (t.kind === 'character' || t.kind === 'world') {
+        // chapters it was in that are still deleted: restoring them later ticks it again
+        t.item.chapters.forEach(function (cid) {
+          var tc = trashed(s, cid);
+          if (tc && tc.kind === 'chapter') { tc.cast = tc.cast || []; if (tc.cast.indexOf(t.item.id) < 0) tc.cast.push(t.item.id); }
+        });
         t.item.chapters = t.item.chapters.filter(function (cid) { return chapterIndex(s, cid) >= 0; });
       } else {
         // the characters who were in it are in it again
-        (t.cast || []).forEach(function (pid) { var ch = findHolder(s, pid); if (ch && ch.chapters.indexOf(t.item.id) < 0) ch.chapters.push(t.item.id); });
+        (t.cast || []).forEach(function (pid) {
+          var ch = findHolder(s, pid), th = ch ? null : trashed(s, pid);
+          if (!ch && th && th.kind !== 'chapter') ch = th.item; // deleted too: it's ticked again when it comes back
+          if (ch && ch.chapters.indexOf(t.item.id) < 0) ch.chapters.push(t.item.id);
+        });
       }
       touch(s);
       return t;
@@ -705,12 +728,12 @@
   // ---------------------------------------------------------------- loading
   function cleanChapter(c) {
     if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !c.id) return null;
-    return { id: c.id.slice(0, 60), title: str(c.title, 200), body: str(c.body), notes: str(c.notes), status: STATUSES.indexOf(c.status) >= 0 ? c.status : 'Draft',
-      part: str(c.part, 60), created: isDate(c.created) ? c.created : iso(), updated: isDate(c.updated) ? c.updated : iso() };
+    return { id: safeId(c.id), title: str(c.title, 200), body: str(c.body), notes: str(c.notes), status: STATUSES.indexOf(c.status) >= 0 ? c.status : 'Draft',
+      part: safeId(c.part), created: isDate(c.created) ? c.created : iso(), updated: isDate(c.updated) ? c.updated : iso() };
   }
   function cleanCharacter(ch) {
     if (!ch || typeof ch !== 'object' || typeof ch.id !== 'string' || !ch.id) return null;
-    var o = { id: ch.id.slice(0, 60) };
+    var o = { id: safeId(ch.id) };
     CHAR_FIELDS.forEach(function (f) { o[f] = str(ch[f], f === 'name' ? 120 : (f === 'role' || f === 'age' ? 60 : f === 'aka' ? 200 : 0)); });
     // a small photo (picked on the phone, shrunk to a JPEG): kept only if it really is one
     if (typeof ch.photo === 'string' && ch.photo.length <= MAX_PHOTO && /^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(ch.photo)) o.photo = ch.photo;
@@ -718,33 +741,34 @@
     o.links = (Array.isArray(ch.links) ? ch.links : []).filter(function (l) {
       if (!l || typeof l.to !== 'string' || !l.to || l.to === o.id || lseen[l.to] || typeof l.label !== 'string' || !l.label.trim()) return false;
       return (lseen[l.to] = true);
-    }).map(function (l) { return { to: l.to.slice(0, 60), label: l.label.trim().slice(0, 80) }; });
+    }).map(function (l) { return { to: safeId(l.to), label: l.label.trim().slice(0, 80) }; });
     if (!o.name.trim()) o.name = 'Unnamed';
     if (ROLES.indexOf(o.role) < 0) o.role = 'Other';
-    o.chapters = Array.isArray(ch.chapters) ? ch.chapters.filter(function (x) { return typeof x === 'string'; }) : [];
+    o.chapters = safeIds(ch.chapters);
     o.created = isDate(ch.created) ? ch.created : iso();
     o.updated = isDate(ch.updated) ? ch.updated : iso();
     return o;
   }
   function cleanWorld(w) {
     if (!w || typeof w !== 'object' || typeof w.id !== 'string' || !w.id) return null;
-    var o = { id: w.id.slice(0, 60), kind: WORLD_KINDS.indexOf(w.kind) >= 0 ? w.kind : 'Place' };
+    var o = { id: safeId(w.id), kind: WORLD_KINDS.indexOf(w.kind) >= 0 ? w.kind : 'Place' };
     WORLD_FIELDS.forEach(function (f) { o[f] = str(w[f], f === 'name' ? 120 : f === 'aka' ? 200 : 0); });
     if (!o.name.trim()) o.name = 'Unnamed';
-    o.chapters = Array.isArray(w.chapters) ? w.chapters.filter(function (x) { return typeof x === 'string'; }) : [];
+    o.chapters = safeIds(w.chapters);
     o.created = isDate(w.created) ? w.created : iso();
     o.updated = isDate(w.updated) ? w.updated : iso();
     return o;
   }
   function cleanStory(s) {
     if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id) return null;
-    var o = { id: s.id.slice(0, 60), title: str(s.title, 200) || 'Untitled story', blurb: str(s.blurb), genre: str(s.genre, 120),
+    var o = { id: safeId(s.id), title: str(s.title, 200) || 'Untitled story', blurb: str(s.blurb), genre: str(s.genre, 120),
       plot: str(s.plot), chapterGoal: goalNumber(s.chapterGoal), status: STORY_STATUSES.indexOf(s.status) >= 0 ? s.status : '',
       cover: COVERS.indexOf(s.cover) >= 0 ? s.cover : '', created: isDate(s.created) ? s.created : iso(), updated: isDate(s.updated) ? s.updated : iso(),
       chapters: [], characters: [], trash: [], parts: [], world: [] };
     var seen = {}, pseen = {};
     (Array.isArray(s.parts) ? s.parts : []).forEach(function (p) {
-      if (p && typeof p.id === 'string' && p.id && !pseen[p.id]) { pseen[p.id] = 1; o.parts.push({ id: p.id.slice(0, 60), title: str(p.title, 200) }); }
+      var pid = p && safeId(p.id);
+      if (pid && !pseen[pid]) { pseen[pid] = 1; o.parts.push({ id: pid, title: str(p.title, 200) }); }
     });
     (Array.isArray(s.chapters) ? s.chapters : []).forEach(function (c) { c = cleanChapter(c); if (c && !seen[c.id]) { seen[c.id] = 1; o.chapters.push(c); } });
     (Array.isArray(s.characters) ? s.characters : []).forEach(function (c) {
@@ -763,7 +787,7 @@
       if (!it || seen[it.id]) return;
       seen[it.id] = 1;
       var e = { kind: t.kind, at: t.at, index: Math.max(0, Number(t.index) || 0), item: it };
-      if (t.kind === 'chapter' && Array.isArray(t.cast)) e.cast = t.cast.filter(function (x) { return typeof x === 'string'; });
+      if (t.kind === 'chapter' && Array.isArray(t.cast)) e.cast = safeIds(t.cast);
       if (t.kind === 'chapter' && t.partSolo === true) { e.partSolo = true; e.partTitle = str(t.partTitle, 200); }
       o.trash.push(e);
     });
@@ -781,7 +805,7 @@
     });
     (Array.isArray(raw.notes) ? raw.notes : []).slice(0, MAX_NOTES).forEach(function (n) {
       if (!n || typeof n.text !== 'string' || !n.text.trim() || !isDate(n.at)) return;
-      var o = { id: str(n.id, 60) || newId('n'), at: n.at, where: str(n.where, 80), tag: NOTE_TAGS.indexOf(n.tag) >= 0 ? n.tag : 'Idea', text: n.text.trim().slice(0, MAX_NOTE) };
+      var o = { id: safeId(n.id) || newId('n'), at: n.at, where: str(n.where, 80), tag: NOTE_TAGS.indexOf(n.tag) >= 0 ? n.tag : 'Idea', text: n.text.trim().slice(0, MAX_NOTE) };
       if (isDate(n.edited)) o.edited = n.edited;
       d.notes.push(o);
     });
@@ -824,7 +848,7 @@
     splitText: splitText, importStory: importStory,
     setPhoto: setPhoto, setLink: setLink, linksOf: linksOf, nameVariants: nameVariants, mentions: mentions, namedNotTicked: namedNotTicked,
     WORLD_KINDS: WORLD_KINDS, addWorld: addWorld, updateWorld: updateWorld, findWorld: findWorld, setWorldIn: setWorldIn, worldIn: worldIn,
-    groupedWorld: groupedWorld, deleteWorld: deleteWorld, worldMentions: worldMentions,
+    groupedWorld: groupedWorld, worldNamedNotTicked: worldNamedNotTicked, deleteWorld: deleteWorld, worldMentions: worldMentions,
     startPart: startPart, restorePart: restorePart, renamePart: renamePart, removePart: removePart, partLabel: partLabel, findPart: findPart, chapterGroups: chapterGroups,
     duplicateChapter: duplicateChapter, splitChapter: splitChapter, unsplit: unsplit, mergeWithNext: mergeWithNext, unmerge: unmerge, NOTE_TAGS: NOTE_TAGS, STATUSES: STATUSES, TRASH_DAYS: TRASH_DAYS,
     countWords: countWords, wordsToday: wordsToday, goalNumber: goalNumber, findInText: findInText, findInStory: findInStory,

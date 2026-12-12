@@ -251,6 +251,7 @@
     var m;
     if ((m = h.match(/^#\/s\/([^/]+)\/(c|p)\/[^/]+$/))) return '#/s/' + m[1] + (m[2] === 'p' ? '/characters' : '');
     if ((m = h.match(/^#\/s\/([^/]+)\/w\/[^/]+$/))) return '#/s/' + m[1] + '/world';
+    if ((m = h.match(/^#\/s\/([^/]+)\/grid$/))) return '#/s/' + m[1] + '/characters';
     if ((m = h.match(/^#\/s\/([^/]+)\/(characters|details|trash|world)$/))) return '#/s/' + m[1];
     return '#/';
   }
@@ -805,23 +806,47 @@
   }
 
   function castSheet(s, cid) {
-    if (!s.characters.length) {
+    var world = s.world || [];
+    if (!s.characters.length && !world.length) {
       ask('Characters', 'This story has no characters yet. Add them in the Characters tab, then tick who is in each chapter.', [
         { label: 'Add a character', primary: true, fn: function () { newCharacter(s); } }, { label: 'Close' }]);
       return;
     }
-    var named = C.namedNotTicked(s, cid);
-    openSheet('<h2>Who’s in this chapter?</h2><p class="hint">Tick the characters who appear here. Tap a name to see their details.</p>' +
-      (named.length ? '<div class="warn">Named in this chapter: ' + named.map(function (ch) { return esc(ch.name); }).join(', ') + ' <button type="button" class="btn small" id="tick-named">Tick ' + (named.length === 1 ? 'them' : 'all ' + named.length) + '</button></div>' : '') +
-      '<ul class="rows">' + s.characters.map(function (ch) {
+    var named = C.namedNotTicked(s, cid), wnamed = C.worldNamedNotTicked(s, cid), all = named.length + wnamed.length;
+    openSheet('<h2>' + (world.length ? 'Who and what is in this chapter?' : 'Who’s in this chapter?') + '</h2><p class="hint">Tick the characters' + (world.length ? ', places and things' : '') + ' that appear here. Tap a name to see the details.</p>' +
+      (all ? '<div class="warn">Named in this chapter: ' + named.map(function (ch) { return esc(ch.name); }).concat(wnamed.map(function (w) { return esc(w.name); })).join(', ') + ' <button type="button" class="btn small" id="tick-named">Tick ' + (all === 1 ? 'it' : 'all ' + all) + '</button></div>' : '') +
+      (s.characters.length ? '<ul class="rows">' + s.characters.map(function (ch) {
         var on = ch.chapters.indexOf(cid) >= 0;
         return '<li class="row"><input type="checkbox" id="cb-' + ch.id + '" data-ch="' + ch.id + '"' + (on ? ' checked' : '') + ' aria-label="' + esc(ch.name) + ' is in this chapter">' +
           '<button type="button" class="linkish grow" data-peek="' + ch.id + '">' + avatar(ch) + '<span><b>' + esc(ch.name) + '</b><span class="meta">' + esc(ch.role) + '</span></span></button></li>';
-      }).join('') + '</ul><div class="row-buttons"><button type="button" class="btn" data-close>Done</button></div>',
+      }).join('') + '</ul>' : '<p class="hint">No characters yet (Characters tab).</p>') +
+      (world.length ? '<h3>World</h3><ul class="rows">' + world.map(function (w) {
+        var on = w.chapters.indexOf(cid) >= 0;
+        return '<li class="row"><input type="checkbox" data-wc="' + w.id + '"' + (on ? ' checked' : '') + ' aria-label="' + esc(w.name) + ' is in this chapter">' +
+          '<button type="button" class="linkish grow" data-wpeek="' + w.id + '"><span><b>' + esc(w.name) + '</b><span class="meta">' + esc(WORLD_ONE[w.kind]) + '</span></span></button></li>';
+      }).join('') + '</ul>' : '') +
+      '<div class="row-buttons"><button type="button" class="btn" data-close>Done</button></div>',
     function (p) {
       $all('[data-ch]', p).forEach(function (cb) { cb.onchange = function () { C.setAppears(s, cb.getAttribute('data-ch'), cid, cb.checked); changed(); castBadge(s, cid); }; });
+      $all('[data-wc]', p).forEach(function (cb) { cb.onchange = function () { C.setWorldIn(s, cb.getAttribute('data-wc'), cid, cb.checked); changed(); }; });
       $all('[data-peek]', p).forEach(function (b) { b.onclick = function () { peekCharacter(s, b.getAttribute('data-peek'), cid); }; });
-      if ($('#tick-named', p)) $('#tick-named', p).onclick = function () { named.forEach(function (ch) { C.setAppears(s, ch.id, cid, true); }); changed(); castBadge(s, cid); castSheet(s, cid); };
+      $all('[data-wpeek]', p).forEach(function (b) { b.onclick = function () { peekWorld(s, b.getAttribute('data-wpeek'), cid); }; });
+      if ($('#tick-named', p)) $('#tick-named', p).onclick = function () {
+        named.forEach(function (ch) { C.setAppears(s, ch.id, cid, true); });
+        wnamed.forEach(function (w) { C.setWorldIn(s, w.id, cid, true); });
+        changed(); castBadge(s, cid); castSheet(s, cid);
+      };
+    });
+  }
+  function peekWorld(s, id, cid) {
+    var w = C.findWorld(s, id); if (!w) return castSheet(s, cid);
+    var parts = [['Also called', w.aka], ['About it', w.about], ['Notes', w.notes]].filter(function (x) { return x[1] && x[1].trim(); });
+    openSheet('<h2>' + esc(w.name) + '</h2><p class="meta">' + esc(WORLD_ONE[w.kind]) + '</p>' +
+      (parts.length ? parts.map(function (x) { return '<h3>' + x[0] + '</h3><p class="pre">' + esc(x[1]) + '</p>'; }).join('') : '<p class="hint">No details yet.</p>') +
+      '<div class="row-buttons"><button type="button" class="btn" id="pk-back">Back</button><a class="btn" href="#/s/' + s.id + '/w/' + id + '" id="pk-edit">Edit</a></div>',
+    function (p) {
+      $('#pk-back', p).onclick = function () { castSheet(s, cid); };
+      $('#pk-edit', p).onclick = function () { closeSheet(); };
     });
   }
   function castBadge(s, cid) {
